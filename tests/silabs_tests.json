@@ -71,6 +71,35 @@
       }
     ]
   },
+  "unit-test-prs": {
+    "title": "SiLabs Unit Tests: PRS",
+    "tests": [
+      {
+        "test": "tests/peripherals/SiLabs/PRS.robot",
+        "params": {
+          "PRS_VERSION": "1"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/PRS.robot",
+        "params": {
+          "PRS_VERSION": "3"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/PRS.robot",
+        "params": {
+          "PRS_VERSION": "6"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/PRS.robot",
+        "params": {
+          "PRS_VERSION": "9"
+        }
+      }
+    ]
+  },
   "unit-test-frc": {
     "title": "SiLabs Unit Tests: FRC",
     "tests": [
@@ -97,6 +126,7 @@
   "unit-test-timer": {
     "title": "SiLabs Unit Tests: TIMER",
     "tests": [
+      "tests/peripherals/SiLabs/UTIMER_1.robot",
       {
         "test": "tests/peripherals/SiLabs/TIMER.robot",
         "params": {
@@ -135,31 +165,14 @@
     ]
   },
   "unit-test-crypto": {
-    "title": "SiLabs Unit Tests (Crypto)",
+    "title": "SiLabs Unit Tests: Crypto",
     "tests": [
       "tests/peripherals/SiLabs/SecureElement.robot",
-      "tests/peripherals/SiLabs/SYMCRYPTO_1.robot"
-    ]
-  },
-  "unit-test-bufc": {
-    "title": "SiLabs Unit Tests: BUFC",
-    "tests": [
+      "tests/peripherals/SiLabs/SYMCRYPTO_1.robot",
       {
-        "test": "tests/peripherals/SiLabs/BUFC.robot",
+        "test": "tests/peripherals/SiLabs/KSU.robot",
         "params": {
-          "BUFC_VERSION": "1"
-        }
-      },
-      {
-        "test": "tests/peripherals/SiLabs/BUFC.robot",
-        "params": {
-          "BUFC_VERSION": "4"
-        }
-      },
-      {
-        "test": "tests/peripherals/SiLabs/BUFC.robot",
-        "params": {
-          "BUFC_VERSION": "5"
+          "KSU_VERSION": "1"
         }
       }
     ]
@@ -210,6 +223,52 @@
       "tests/peripherals/SiLabs/RTCC_1.robot"
     ]
   },
+  "unit-test-bufc": {
+    "title": "SiLabs Unit Tests: BUFC",
+    "tests": [
+      {
+        "test": "tests/peripherals/SiLabs/BUFC.robot",
+        "params": {
+          "BUFC_VERSION": "1"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/BUFC.robot",
+        "params": {
+          "BUFC_VERSION": "4"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/BUFC.robot",
+        "params": {
+          "BUFC_VERSION": "5"
+        }
+      }
+    ]
+  },
+  "unit-test-agc": {
+    "title": "SiLabs Unit Tests: AGC",
+    "tests": [
+      {
+        "test": "tests/peripherals/SiLabs/AGC.robot",
+        "params": {
+          "LPW_MODEL": "xg22"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/AGC.robot",
+        "params": {
+          "LPW_MODEL": "xg24"
+        }
+      },
+      {
+        "test": "tests/peripherals/SiLabs/AGC.robot",
+        "params": {
+          "LPW_MODEL": "xg301"
+        }
+      }
+    ]
+  },
   "railtest-xg22": {
     "title": "RailTest xG22",
     "tests": [
@@ -218,7 +277,7 @@
         "params": {
           "BOARD": "brd4182a",
           "UART": "eusart0",
-          "ELF": "xg22_railtest_10_14_26.out"
+          "ELF": "xg22_sl_rail_test_12_11_26.out"
         }
       }
     ]
@@ -231,7 +290,7 @@
         "params": {
           "BOARD": "brd4186c",
           "UART": "eusart0",
-          "ELF": "xg24_railtest_10_14_26.out"
+          "ELF": "xg24_sl_rail_test_12_11_26.out"
         }
       }
     ]
@@ -244,7 +303,7 @@
         "params": {
           "BOARD": "brd4116a",
           "UART": "eusart0",
-          "ELF": "xg26_railtest_10_14_26.out"
+          "ELF": "xg26_sl_rail_test_12_10_26.out"
         }
       }
     ]
@@ -257,7 +316,7 @@
         "params": {
           "BOARD": "brd4407a",
           "UART": "eusart0",
-          "ELF": "sixg301_railtest_10_14_26.out"
+          "ELF": "sixg301_sl_rail_test_12_09_26.out"
         }
       }
     ]
@@ -309,7 +368,7 @@
         "params": {
           "BOARD": "brd4407a",
           "UART": "eusart0",
-          "ELF": "sixg301_zigbee_z3_light_8_11_26.out"
+          "ELF": "sixg301_zigbee_z3_light_11_25_26.out"
         }
       }
     ]
@@ -325,7 +384,7 @@
           "ELF": "xg24_zigbee_z3_light_v2025.6.2.out",
           "BOARD2": "brd4407a",
           "UART2": "eusart0",
-          "ELF2": "sixg301_zigbee_z3_light_8_11_26.out"
+          "ELF2": "sixg301_zigbee_z3_light_11_25_26.out"
         }
       }
     ]

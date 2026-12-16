@@ -49,6 +49,8 @@ public sealed class ExternalControlEndpoint : IDisposable
             new CANBus(this),
             new CustomCommand(this),
             new EmulationCommand(this),
+            new CPUCommand(this),
+            new MachineCommand(this),
             getMachineHandler,
         }.ToDictionary(handler => handler.Identifier);
     }

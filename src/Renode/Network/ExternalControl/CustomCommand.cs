@@ -9,10 +9,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
-using Antmicro.Renode.Core;
 using Antmicro.Renode.Exceptions;
 using Antmicro.Renode.Logging;
-using Antmicro.Renode.UserInterface;
 
 namespace Antmicro.Renode.Network.ExternalControl;
 
@@ -20,7 +18,6 @@ public class CustomCommand : BaseCommand
 {
     public CustomCommand(ExternalControlEndpoint parent) : base(parent)
     {
-        monitor = ObjectCreator.Instance.GetSurrogate<UserInterface.Monitor>();
     }
 
     public override MessagePayload Invoke(MessagePayload payload)
@@ -43,7 +40,7 @@ public class CustomCommand : BaseCommand
                 throw new RecoverableException("Command callback is not registered");
             }
             var eventHeader = new EventHeader { TimestampNanoseconds = timestamp};
-            response = parent.SendRequest(MessagePayload.Event(Command.CustomCommand, 0, eventHeader, Encoding.UTF8.GetBytes(command)));
+            response = parent.SendRequest(MessagePayload.Event(Command.CustomCommand, CustomCommandHandlerId.Value, eventHeader, Encoding.UTF8.GetBytes(command)));
         }
 
         var commandSuccesful = response.LogOnError(Identifier, parent.Owner);
@@ -67,11 +64,6 @@ public class CustomCommand : BaseCommand
 
     public void RegisterExternalCallback()
     {
-        if(monitor.Interaction is not CommandInteractionWrapper)
-        {
-            monitor.Interaction = new CommandInteractionWrapper(monitor.Interaction);
-        }
-
         // A Renode client can only register one event callback for CustomCommand
         const int eventId = 0;
         byte[] payload = { (byte)CustomCommandCommand.RegisterCallbacks };
@@ -92,8 +84,11 @@ public class CustomCommand : BaseCommand
             return MessagePayload.Error(Identifier, $"Invalid data size, expected at least: {eventHeaderSize + 1} but got: {data.Length} bytes");
         }
         var eventId = BitConverter.ToInt32(data[..sizeof(int)]);
-        var commandBytes = data[eventHeaderSize..];
+        return RunMonitorCommand(data[eventHeaderSize..]);
+    }
 
+    private MessagePayload RunMonitorCommand(Span<byte> commandBytes)
+    {
         string command;
         try
         {
@@ -105,30 +100,27 @@ public class CustomCommand : BaseCommand
         }
 
         parent.Owner.DebugLog("Received custom command: {0}", command);
-        if(ExecuteMonitorCommand(command, out var output))
-        {
-            var bytes = Encoding.UTF8.GetBytes(output);
-            return MessagePayload.Success(Identifier, bytes);
-        }
-        else
-        {
-            return MessagePayload.Error(Identifier, output);
-        }
+        return InteractWithMonitor((monitor, interaction) => monitor.Parse(command, interaction));
     }
 
     private MessagePayload HandleRequest(Span<byte> data)
     {
         parent.Owner.DebugLog("In CustomCommand Invoke method");
-        if(data.Length != 5)
+        if(data.Length == 0)
         {
-            return MessagePayload.Error(Identifier, $"Expected 5 bytes payload");
+            return MessagePayload.Error(Identifier, "Unexpected command format");
         }
+
         var command = (CustomCommandCommand)data[0];
         parent.Owner.DebugLog("Received {0} CustomCommand command", command);
 
         switch(command)
         {
         case CustomCommandCommand.RegisterCallbacks:
+            if(data.Length != 5)
+            {
+                return MessagePayload.Error(Identifier, $"Expected 5 bytes payload");
+            }
             var ed = (int) BitConverter.ToInt32(data[1..]);
             lock(commandLock)
             {
@@ -140,36 +132,15 @@ public class CustomCommand : BaseCommand
             }
             parent.Owner.DebugLog("Attached CustomCommand callback");
             break;
+        case CustomCommandCommand.Run:
+            return RunMonitorCommand(data[1..]);
         default:
             return MessagePayload.Error(Identifier, "Unexpected command format");
         }
         return MessagePayload.Success(Identifier);
     }
 
-    private bool ExecuteMonitorCommand(string command, out string output)
-    {
-        var interaction = monitor.Interaction as CommandInteractionWrapper;
-        interaction.Clear();
-
-        if(!monitor.Parse(command))
-        {
-            output = $"Could not execute command '{command}': {interaction.GetError()}";
-            return false;
-        }
-
-        var error = interaction.GetError();
-        if(!string.IsNullOrEmpty(error))
-        {
-            output = $"There was an error when executing command '{command}': {error}";
-            return false;
-        }
-
-        output = interaction.GetContents();
-        return true;
-    }
-
     private readonly Object commandLock = new Object();
-    private readonly Monitor monitor;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     public struct EventHeader
@@ -180,5 +151,6 @@ public class CustomCommand : BaseCommand
     public enum CustomCommandCommand : byte
     {
         RegisterCallbacks = 0,
+        Run,
     }
 }

@@ -303,6 +303,7 @@ prs: Miscellaneous.SiLabs.SiLabs_PRS_3 @ {
     hfxo: hfxo
     sysrtc: sysrtc
     lpw: radio
+    ldma: ldma
 
 radioaes: Miscellaneous.SiLabs.SiLabs_SYMCRYPTO_1 @ {
         sysbus <0x44000000, +0x4000>; // RADIOAES_S

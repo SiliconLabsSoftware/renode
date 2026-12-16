@@ -11,6 +11,7 @@ using System.Linq;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Exceptions;
 using Antmicro.Renode.Peripherals.CPU;
+using Antmicro.Renode.Peripherals.GPIOPort;
 using Antmicro.Renode.Peripherals.Miscellaneous;
 using Antmicro.Renode.PlatformDescription;
 using Antmicro.Renode.PlatformDescription.Syntax;
@@ -766,6 +767,78 @@ receiver3: Antmicro.Renode.UnitTests.Mocks.MockReceiver @ sysbus <2, 3>";
         }
 
         [Test]
+        public void ShouldConnectIrqsFromNamedCollectionField()
+        {
+            var source = @"
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver @ sysbus <0, 1>
+sender: GPIOPort.SiFive_GPIO @ sysbus 0x10012000
+    IRQs[0-3] -> receiver@[4-7]";
+
+            ProcessSource(source);
+            Assert.IsTrue(machine.TryGetByName("sysbus.sender", out SiFive_GPIO sender));
+            Assert.IsTrue(machine.TryGetByName("sysbus.receiver", out MockReceiver receiver));
+
+            for(var i = 0; i < 4; i++)
+            {
+                Assert.AreEqual(1, sender.IRQs[i].Endpoints.Count);
+                Assert.AreEqual(receiver, sender.IRQs[i].Endpoints[0].Receiver);
+                Assert.AreEqual(4 + i, sender.IRQs[i].Endpoints[0].Number);
+            }
+            Assert.IsFalse(sender.IRQs[4].IsConnected);
+        }
+
+        [Test]
+        public void ShouldConnectIrqsFromNamedCollectionProperty()
+        {
+            var source = @"
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver @ sysbus <0, 1>
+sender: GPIOPort.DesignWare_APB_GPIO @ sysbus 0x10012000
+    IRQs[2-3] -> receiver@[5-6]";
+
+            ProcessSource(source);
+            Assert.IsTrue(machine.TryGetByName("sysbus.sender", out DesignWare_APB_GPIO sender));
+            Assert.IsTrue(machine.TryGetByName("sysbus.receiver", out MockReceiver receiver));
+
+            for(var i = 2; i < 4; i++)
+            {
+                Assert.AreEqual(1, sender.IRQs[i].Endpoints.Count);
+                Assert.AreEqual(receiver, sender.IRQs[i].Endpoints[0].Receiver);
+                Assert.AreEqual(3 + i, sender.IRQs[i].Endpoints[0].Number);
+            }
+            Assert.IsFalse(sender.IRQs[1].IsConnected);
+        }
+
+        [TestCase("mockObject:")]
+        [TestCase("mockObject: empty\n    MockObject:")]
+        public void ShouldConnectNamedIrqRangeFromInlinePeripheral(string assignment)
+        {
+            var source = $@"
+holder: Antmicro.Renode.Tests.UnitTests.Mocks.MockPeripheralWithObjectAttribute @ sysbus <0, 1>
+    {assignment} new GPIOPort.SiFive_GPIO
+        IRQs[0-1] -> receiver@[4-5] | receiver@[10-11]
+topLevel: Antmicro.Renode.UnitTests.Mocks.MockIrqSender @ sysbus <2, +1>
+    Irq -> receiver@4
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver @ sysbus <4, +1>";
+
+            ProcessSource(source);
+            Assert.IsTrue(machine.TryGetByName("sysbus.holder", out MockPeripheralWithObjectAttribute holder));
+            Assert.IsTrue(machine.TryGetByName("sysbus.topLevel", out MockIrqSender topLevel));
+            Assert.IsTrue(machine.TryGetByName("sysbus.receiver", out MockReceiver receiver));
+            var sender = (SiFive_GPIO)holder.MockObject;
+
+            var combiner = (CombinedInput)topLevel.Irq.Endpoints.Single().Receiver;
+            Assert.AreSame(receiver, combiner.OutputLine.Endpoints.Single().Receiver);
+            Assert.AreEqual(4, combiner.OutputLine.Endpoints.Single().Number);
+            Assert.AreSame(combiner, sender.IRQs[0].Endpoints[0].Receiver);
+            Assert.AreNotEqual(topLevel.Irq.Endpoints.Single().Number, sender.IRQs[0].Endpoints[0].Number);
+            Assert.AreSame(receiver, sender.IRQs[0].Endpoints[1].Receiver);
+            Assert.AreEqual(10, sender.IRQs[0].Endpoints[1].Number);
+            Assert.IsTrue(sender.IRQs[1].Endpoints.All(e => e.Receiver == receiver));
+            CollectionAssert.AreEqual(new[] { 5, 11 }, sender.IRQs[1].Endpoints.Select(e => e.Number));
+            Assert.IsFalse(sender.IRQs[2].IsConnected);
+        }
+
+        [Test]
         public void ShouldCancelIrqConnection()
         {
             var source = @"
@@ -778,6 +851,25 @@ sender:
             MockIrqSender sender;
             Assert.IsTrue(machine.TryGetByName("sysbus.sender", out sender));
             Assert.IsFalse(sender.Irq.IsConnected);
+        }
+
+        [Test]
+        public void ShouldConnectIrqsFromSparseNamedCollection()
+        {
+            var source = @"
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver @ sysbus <0, 1>
+sender: Antmicro.Renode.UnitTests.Mocks.MockPeripheralWithSparseGpioCollection @ sysbus <2, +1>
+    IRQs[3] -> receiver@1";
+
+            ProcessSource(source);
+            Assert.IsTrue(machine.TryGetByName("sysbus.sender", out MockPeripheralWithSparseGpioCollection sender));
+            Assert.IsTrue(machine.TryGetByName("sysbus.receiver", out MockReceiver receiver));
+
+            Assert.IsFalse(sender.IRQs[1].IsConnected);
+            Assert.IsNull(sender.IRQs[2]);
+            Assert.AreEqual(1, sender.IRQs[3].Endpoints.Count);
+            Assert.AreEqual(receiver, sender.IRQs[3].Endpoints[0].Receiver);
+            Assert.AreEqual(1, sender.IRQs[3].Endpoints[0].Number);
         }
 
         [Test]

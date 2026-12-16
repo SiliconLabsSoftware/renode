@@ -56,12 +56,30 @@ seqcpu: CPU.CV32E40P @ sysbus
     timeProvider: empty
     IsHalted: true
     init:
-        RegisterCustomCSR "MachineIntStatusH" 0x310 Machine    
+        RegisterCustomCSR "MachineIntStatusH" 0x310 Machine
 
-seqclic: IRQControllers.CoreLocalInterruptController @ { 
-        sysbus <0xF1000000, +0x4000>
-    } 
+// Fast-switching core. Same CLIC address as the sequencer, visible only to this hart.
+fswcpu: CPU.CV32E40P @ sysbus
+    hartId: 1
+    cpuType: "rv32imac_zicsr_zifencei_zba_zbb_zbs_zcb_zcmp_zcmt_zicond"
+    privilegedArchitecture: PrivilegedArchitecture.PrivUnratified
+    timeProvider: empty
+    IsHalted: true
+    init:
+        RegisterCustomCSR "MachineIntStatusH" 0x310 Machine
+
+seqclic: IRQControllers.CoreLocalInterruptController @ sysbus new Bus.BusRangeRegistration {
+        range: <0xF1000000, +0x4000>;
+        cpu: seqcpu
+    }
     cpu: seqcpu
+    modeBits: 0
+
+fswclic: IRQControllers.CoreLocalInterruptController @ sysbus new Bus.BusRangeRegistration {
+        range: <0xF1000000, +0x4000>;
+        cpu: fswcpu
+    }
+    cpu: fswcpu
     modeBits: 0
 
 rvconfig1: Miscellaneous.SiLabs.SiLabs_RvCfg_2 @ {
@@ -74,6 +92,8 @@ rvconfig2: Miscellaneous.SiLabs.SiLabs_RvCfg_2 @ {
         sysbus <0xA024C000, +0x4000>; // RVCFG2_NS
         sysbus <0xB024C000, +0x4000>  // RVCFG2_S
     }
+    cpu: fswcpu
+    startsCpuOnFetchEnable: true
 
 lpwBufferController: Miscellaneous.SiLabs.SiLabs_BUFC_5 @ {
         sysbus <0xA0300000, +0x4000>;  // BUFC_NS
@@ -108,6 +128,7 @@ radio: Wireless.SiLabs_xG301_LPW @ {
     }
     sequencer: seqcpu
     sequencerConfig: rvconfig1
+    fswCpu: fswcpu
     bufferController: lpwBufferController
     sysrtc: sysrtc
     // Main CPU interrupts
@@ -120,7 +141,6 @@ radio: Wireless.SiLabs_xG301_LPW @ {
     SynthesizerIRQ -> nvic@53
     ModulatorAndDemodulatorIRQ -> nvic@56
     AutomaticGainControlIRQ -> nvic@57
-    RfTimerIRQ -> nvic@58
     // Sequencer CPU interrupts
     SeqOffIRQ -> seqclic@26
     SeqRxWarmIRQ -> seqclic@25
@@ -141,6 +161,16 @@ radio: Wireless.SiLabs_xG301_LPW @ {
     SeqRfMailboxIRQ -> seqclic@8
     SeqSoftware0IRQ -> seqclic@4
     SeqSoftware1IRQ -> seqclic@3
+    // Fast-switching core interrupts
+    FswMailboxIRQ -> fswclic@8
+    FswProtocolTimerIRQ -> fswclic@11
+    FswAutomaticGainControlIRQ -> fswclic@12
+    FswModulatorDemodulatorIRQ -> fswclic@14
+    FswFrameControllerIRQ -> fswclic@16
+    FswRadioControllerIRQ -> fswclic@17
+    FswSynthesizerIRQ -> fswclic@9
+    FswSoftware0IRQ -> fswclic@4
+    FswSoftware1IRQ -> fswclic@3
 
 seqacc: Miscellaneous.SiLabs.SiLabs_SEQACC_1 @ {
         sysbus <0xA025C000, +0x4000>; // SEQACC_NS
@@ -149,6 +179,15 @@ seqacc: Miscellaneous.SiLabs.SiLabs_SEQACC_1 @ {
     protocolTimer: radio
     HostIRQ -> nvic@59
     SequencerIRQ -> seqclic@27
+    FastSwitchIRQ -> fswclic@27
+
+rftimer: Timers.SiLabs_UTIMER_1 @ {
+        sysbus <0xA0250000, +0x4000>; // RFTIMER_NS
+        sysbus <0xB0250000, +0x4000>  // RFTIMER_S
+    }
+    IRQ -> nvic@58
+    SequencerIRQ -> seqclic@1
+    FastSwitchIRQ -> fswclic@1
 
 itm : Miscellaneous.SiLabs.SiLabs_ITM @ sysbus 0xE0000000
 
@@ -367,6 +406,7 @@ prs: Miscellaneous.SiLabs.SiLabs_PRS_9 @ {
     hfxo: hfxo
     sysrtc: sysrtc
     lpw: radio
+    ldma: ldma
 
 sysbus:
     init add:

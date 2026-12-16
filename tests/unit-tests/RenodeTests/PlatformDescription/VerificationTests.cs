@@ -218,12 +218,27 @@ sender: Antmicro.Renode.UnitTests.Mocks.MockIrqSender
             Assert.AreEqual(ParsingError.IrqDestinationIsNotIrqReceiver, exception.Error);
         }
 
-        [Test]
-        public void ShouldFailOnWrongIrqArity()
+        [TestCase("[Irq] -> receiver@[0,1]")]
+        [TestCase("-> receiver@[6,7]")]
+        [TestCase("Irq -> receiver@0 | receiver@[1,2]")]
+        public void ShouldFailOnWrongIrqArity(string connection)
         {
-            var source = @"
+            var source = $@"
 sender: Antmicro.Renode.UnitTests.Mocks.MockIrqSender
-    [Irq] -> receiver@[0,1]
+    {connection}
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver";
+
+            var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
+            Assert.AreEqual(ParsingError.WrongIrqArity, exception.Error);
+        }
+
+        [TestCase("receiver@6")]
+        [TestCase("receiver@[6-8]")]
+        public void ShouldCheckEveryDestinationOfNamedIrqRange(string secondDestination)
+        {
+            var source = $@"
+sender: GPIOPort.SiFive_GPIO
+    IRQs[0-1] -> receiver@[4,5] | {secondDestination}
 receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver";
 
             var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
@@ -236,6 +251,20 @@ receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver";
             var source = @"
 sender: Antmicro.Renode.UnitTests.Mocks.MockIrqSender
     Something -> receiver@0
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver";
+
+            var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
+            Assert.AreEqual(ParsingError.IrqSourceDoesNotExist, exception.Error);
+        }
+
+        [TestCase("IRQ[0] -> receiver@4")]
+        [TestCase("IRQ[2-3] -> receiver@[4-5]")]
+        [TestCase("IRQs -> receiver@4")]
+        public void ShouldRejectWrongIrqSourceShape(string connection)
+        {
+            var source = $@"
+sender: GPIOPort.DesignWare_APB_GPIO
+    {connection}
 receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver";
 
             var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
@@ -533,6 +562,17 @@ sender: Antmicro.Renode.UnitTests.Mocks.MockGPIOByNumberConnectorPeripheral
     2 -> receiver@1";
             var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
             Assert.AreEqual(ParsingError.IrqSourcePinDoesNotExist, exception.Error);
+        }
+
+        [Test]
+        public void ShouldFailOnNullGapInNamedIrqCollection()
+        {
+            var source = @"
+receiver: Antmicro.Renode.UnitTests.Mocks.MockReceiver
+sender: Antmicro.Renode.UnitTests.Mocks.MockPeripheralWithSparseGpioCollection
+    IRQs[2] -> receiver@1";
+            var exception = Assert.Throws<ParsingException>(() => ProcessSource(source));
+            Assert.AreEqual(ParsingError.UninitializedSourceIrqObject, exception.Error);
         }
 
         [Test]

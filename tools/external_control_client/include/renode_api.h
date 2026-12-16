@@ -3,6 +3,8 @@
 /**
  * @file
  * @brief Declares Renode API
+ *
+ * All strings in this API are encoded in UTF-8.
  */
 
 #include <inttypes.h>
@@ -77,6 +79,13 @@ typedef struct renode_machine renode_machine_t;
  * @copydetails renode_t
  */
 typedef struct renode_adc renode_adc_t;
+
+/**
+ * @brief The API handle for a Renode CPU.
+ *
+ * @copydetails renode_t
+ */
+typedef struct renode_cpu renode_cpu_t;
 
 /**
  * @brief The API handle for a Renode GPIO controller.
@@ -209,6 +218,19 @@ renode_error_t *renode_disconnect_ex(renode_t **renode, bool blocking);
 renode_error_t *renode_run_script(renode_t *renode, const char *path);
 
 /**
+ * @brief The function running a Monitor command in Renode.
+ *
+ * Use it for a feature that has no function of its own in this API. The function returns after the command has run.
+ *
+ * @param[in] renode - the Renode connection handle
+ * @param[in] command - the Monitor command
+ * @param[out] output - the output of the command, which the caller frees, or NULL to ignore the output.
+ * If an error occurred, `*output` is unchanged, even if the command wrote some output before the error.
+ * @return A pointer to the error structure, which holds the Monitor's error, if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_run_monitor_command(renode_t *renode, const char *command, char **output);
+
+/**
  * @brief The function preparing the machine handle.
  *
  * @note The handle's internal memory is dynamically allocated, so `*machine` should be freed when it's no longer used.
@@ -219,6 +241,21 @@ renode_error_t *renode_run_script(renode_t *renode, const char *path);
  * @return A pointer to the error structure if an error occurred, otherwise NULL.
  */
 renode_error_t *renode_get_machine(renode_t *renode, const char *name, renode_machine_t **machine);
+
+/**
+ * @brief The function resetting the machine.
+ *
+ * The reset happens at the machine's next synchronization point. A paused machine reaches it only when the
+ * emulation runs again, at the end of the run's first quantum, or at the end of the run if it is shorter. Until
+ * then, the guest keeps running, for up to one quantum (100 microseconds by default, see renode_set_quantum()).
+ *
+ * @note A reset doesn't change the contents of memory. Renode runs the machine's `reset` macro, if one is set,
+ * to load the software again.
+ *
+ * @param[in] machine - the machine handle
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_reset_machine(renode_machine_t *machine);
 
 /**
  * @brief The function deallocating an error structure's memory.
@@ -370,6 +407,28 @@ typedef void (*renode_time_elapsed_callback_t)(void *ud, renode_time_t *timestam
  * @return A pointer to the error structure if an error occurred, otherwise NULL.
  */
 renode_error_t *renode_register_time_elapsed_callback(renode_t *renode, void *user_data, renode_time_elapsed_callback_t callback);
+
+/**
+ * @brief The type of the machine reset callback, which gets the virtual time of the reset.
+ */
+typedef void (*renode_machine_reset_callback_t)(void *user_data, renode_time_t *timestamp);
+
+/**
+ * @brief The function registering a callback that will be called during each reset of the machine.
+ *
+ * The machine is paused while the callback runs, so none of its CPUs executes an instruction between the reset and
+ * the end of the callback.
+ *
+ * @note A reset controller that resets only a part of the machine might not invoke the callback.
+ *
+ * @param[in] machine - the machine handle
+ * @param[in] user_data - the pointer to the data passed to the callback when invoked
+ * @param[in] callback - the callback to be invoked during each reset of the machine
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_register_machine_reset_callback(renode_machine_t *machine, void *user_data,
+                                                       renode_machine_reset_callback_t callback);
+
 /* ADC */
 
 /**
@@ -415,6 +474,64 @@ renode_error_t *renode_get_adc_channel_value(renode_adc_t *adc, int32_t channel,
  * @return A pointer to the error structure if an error occurred, otherwise NULL.
  */
 renode_error_t *renode_set_adc_channel_value(renode_adc_t *adc, int32_t channel, uint32_t value);
+
+/* CPU */
+
+/**
+ * @brief The function preparing the CPU handle.
+ *
+ * @note The handle's internal memory is dynamically allocated, so `*cpu` should be freed when it's no longer used.
+ *
+ * @param[in] machine - the machine handle
+ * @param[in] name - the name of the CPU, such as "sysbus.cpu"
+ * @param[out] cpu - the handle associated with the requested CPU
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_get_cpu(renode_machine_t *machine, const char *name, renode_cpu_t **cpu);
+
+/**
+ * @brief The function fetching the program counter of the CPU.
+ *
+ * On a running machine, the CPU may have moved on by the time the function returns.
+ *
+ * @param[in] cpu - the CPU handle
+ * @param[out] pc - the current program counter
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_get_cpu_pc(renode_cpu_t *cpu, uint64_t *pc);
+
+/**
+ * @brief The function setting the program counter of the CPU.
+ *
+ * On a paused machine, the PC is set before the function returns.
+ * On a running machine, it is set at the next synchronization point.
+ *
+ * @param[in] cpu - the CPU handle
+ * @param[in] pc - the new program counter, which must fit in the CPU's PC
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_set_cpu_pc(renode_cpu_t *cpu, uint64_t pc);
+
+/**
+ * @brief The function fetching whether the CPU is halted.
+ *
+ * A halted CPU executes no instructions while virtual time passes.
+ * A CPU is halted by `renode_set_cpu_halted`, its software or the platform script.
+ *
+ * @param[in] cpu - the CPU handle
+ * @param[out] halted - true if the CPU is halted
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_is_cpu_halted(renode_cpu_t *cpu, bool *halted);
+
+/**
+ * @brief The function halting the CPU or letting it run again.
+ *
+ * @param[in] cpu - the CPU handle
+ * @param[in] halted - true to halt the CPU, false to let it run
+ * @return A pointer to the error structure if an error occurred, otherwise NULL.
+ */
+renode_error_t *renode_set_cpu_halted(renode_cpu_t *cpu, bool halted);
 
 /* GPIO */
 
@@ -505,7 +622,7 @@ typedef renode_custom_command_response_data_t *(*renode_custom_command_callback_
 
 /**
  * @brief The function registering callback on custom command. The callback function returns a pointer to the
- * `renode_custom_command_callback_t` struct which it allocates. This pointer is freed in the `invoke_callback` function.
+ * `renode_custom_command_response_data_t` struct which it allocates. This pointer is freed in the `invoke_callback` function.
  *
  * @param[in] renode - the Renode handle
  * @param[in] user_data - the pointer to the data passed to the callback when invoked

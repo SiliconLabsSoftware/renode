@@ -56,7 +56,6 @@ ${STATUS_RDATA32RDY}            0x1000000
 ${SIZE_256}                     0x2
 ${EN_REG}                       0x0004
 ${LPMODE_REG}                   0x0008
-${HWCTRL_REG}                   0x000C
 
 ${REPL_STRING}=                 SEPARATOR=
 ...  """                                                                                     ${\n}

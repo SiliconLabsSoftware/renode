@@ -193,8 +193,7 @@ function firmwareBaseFromOrigin() {
  *
  * 1. RENODE_FIRMWARE_BASE_URL, when set.
  * 2. The repo the workflow is running in (GITHUB_SERVER_URL + GITHUB_REPOSITORY).
- *    That is https://github.com/SiliconLabsSoftware/renode on the public repo and
- *    https://github.com/SiliconLabsInternal/renode on the internal one.
+ *    That is the Silicon Labs renode repository the workflow runs in.
  * 3. The same shape derived from `git remote get-url origin`.
  * 4. The public SiliconLabsSoftware release.
  */

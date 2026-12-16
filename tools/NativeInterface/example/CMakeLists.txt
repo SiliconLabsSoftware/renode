@@ -28,6 +28,18 @@ target_link_libraries(lockstep_device_host PRIVATE renode_api)
 add_executable(lockstep_gpio_host lockstep_gpio_host.cpp)
 target_compile_features(lockstep_gpio_host PRIVATE cxx_std_17)
 target_link_libraries(lockstep_gpio_host PRIVATE renode_api)
+add_executable(custom_command_host custom_command_host.cpp)
+target_compile_features(custom_command_host PRIVATE cxx_std_17)
+target_link_libraries(custom_command_host PRIVATE renode_api)
+add_executable(monitor_commands_host monitor_commands_host.cpp)
+target_compile_features(monitor_commands_host PRIVATE cxx_std_17)
+target_link_libraries(monitor_commands_host PRIVATE renode_api)
+add_executable(cpu_control_host cpu_control_host.cpp)
+target_compile_features(cpu_control_host PRIVATE cxx_std_17)
+target_link_libraries(cpu_control_host PRIVATE renode_api)
+add_executable(machine_control_host machine_control_host.cpp)
+target_compile_features(machine_control_host PRIVATE cxx_std_17)
+target_link_libraries(machine_control_host PRIVATE renode_api)
 
 set_target_properties(librenode_example PROPERTIES
     BUILD_RPATH_USE_ORIGIN TRUE

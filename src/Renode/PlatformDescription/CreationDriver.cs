@@ -96,6 +96,35 @@ namespace Antmicro.Renode.PlatformDescription
             return type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(x => typeof(GPIO).IsAssignableFrom(x.PropertyType));
         }
 
+        private static bool TryGetGpioMember(Type type, string name, out MemberInfo member)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            var property = type.GetProperty(name, flags);
+            member = property?.GetMethod?.IsPublic == true && property.GetIndexParameters().Length == 0
+                ? (MemberInfo)property : type.GetField(name, flags);
+            return member != null;
+        }
+
+        private static Type GetMemberType(MemberInfo member)
+        {
+            return member switch
+            {
+                PropertyInfo property => property.PropertyType,
+                FieldInfo field => field.FieldType,
+                _ => null
+            };
+        }
+
+        private static object GetMemberValue(MemberInfo member, object obj)
+        {
+            return member switch
+            {
+                PropertyInfo property => property.GetValue(obj),
+                FieldInfo field => field.GetValue(obj),
+                _ => null
+            };
+        }
+
         private static string GetValidEnumValues(Type expectedType)
         {
             var validValues = new StringBuilder();
@@ -173,6 +202,18 @@ namespace Antmicro.Renode.PlatformDescription
             }
         }
 
+        private IGPIO GetIndexedGpio(IEnumerable<GPIO> gpios, IrqEnd irqEnd, IWithPosition source)
+        {
+            // Keep null entries so that indices match the collection.
+            var gpioArray = gpios.ToArray();
+            if(irqEnd.Number < 0 || irqEnd.Number >= gpioArray.Length)
+            {
+                HandleError(ParsingError.IrqSourcePinDoesNotExist, source,
+                            $"IRQ collection '{irqEnd.PropertyName}' has no IRQ {irqEnd.Number}.\nAvailable IRQs: {Misc.PrettyPrintCollection(Enumerable.Range(0, gpioArray.Length))}.", false);
+            }
+            return gpioArray[irqEnd.Number];
+        }
+
         private void HandleDoubleDeclarationError(Variable variable, Entry entry)
         {
             string restOfErrorMessage;
@@ -248,21 +289,15 @@ namespace Antmicro.Renode.PlatformDescription
                 {
                     CreateFromEntry(entry);
 
-                    var irqs = entry.Attributes.OfType<IrqAttribute>()
-                        .SelectMany(attr => attr.Destinations)
-                        .Where(dest => dest.DestinationPeripheral != null);
-                    foreach(var irq in irqs)
+                    SyntaxTreeHelpers.VisitSyntaxTree<IrqAttribute>(entry, irq =>
                     {
-                        var destinationPeripheralName = irq.DestinationPeripheral.Reference.Value;
-                        var destinationLocalIndex = irq.DestinationPeripheral.LocalIndex;
-                        var destinationIndex = irq.Destinations.Single().Ends.Single().Number;
-                        var key = new IrqDestination(destinationPeripheralName, destinationLocalIndex, destinationIndex);
-                        if(!irqConnectionCount.TryGetValue(key, out var count))
-                        {
-                            count = 0;
-                        }
-                        irqConnectionCount[key] = count + 1;
-                    }
+                        var destination = irq.Destinations.Single();
+                        var receiver = destination.DestinationPeripheral;
+                        var variable = variableStore.GetVariableFromReference(receiver.Reference);
+                        var index = destination.Destinations.Single().Ends.Single().Number;
+                        var key = new IrqDestination(variable, receiver.LocalIndex, index);
+                        irqConnectionCount[key] = irqConnectionCount.GetValueOrDefault(key) + 1;
+                    });
                 }
 
                 foreach(var pair in irqConnectionCount.Where(pair => pair.Value > 1))
@@ -491,12 +526,13 @@ namespace Antmicro.Renode.PlatformDescription
                     var objAsPropertyOrAttribute = (obj as ConstructorOrPropertyAttribute);
                     var isNotProperty = (objAsPropertyOrAttribute == null) || !objAsPropertyOrAttribute.IsPropertyAttribute;
 
-                    var skipType = creationNotRegistration
-                        ? obj is RegistrationInfo || obj is IrqAttribute
-                        : obj is ConstructorOrPropertyAttribute;
-                    var isNotOfSkippedType = !(isChildOfEntry && skipType);
-
-                    return isNotProperty && isNotOfSkippedType;
+                    // IRQs are wired after construction and before registration, including those on inline objects.
+                    if(creationNotRegistration && obj is IrqAttribute)
+                    {
+                        return false;
+                    }
+                    var skipType = creationNotRegistration ? obj is RegistrationInfo : obj is ConstructorOrPropertyAttribute;
+                    return isNotProperty && !(isChildOfEntry && skipType);
                 });
             }
             return result;
@@ -576,6 +612,8 @@ namespace Antmicro.Renode.PlatformDescription
             {
                 objectValue.Constructor = FindConstructor(objectValue.ObjectValueType,
                                                           objectValue.Attributes.OfType<ConstructorOrPropertyAttribute>().Where(x => !x.IsPropertyAttribute), objectValue);
+                ValidateIrqAttributes(objectValue.ObjectValueType, objectValue.Attributes.OfType<IrqAttribute>());
+                objectValue.Attributes = IrqAttribute.Flatten(objectValue.Attributes);
             });
             if(entry.Attributes.Any(x => x is PreinitAttribute))
             {
@@ -587,15 +625,12 @@ namespace Antmicro.Renode.PlatformDescription
             }
 
             var entryType = variableStore.GetVariableInLocalScope(entry.VariableName).VariableType;
-            foreach(var attribute in entry.Attributes)
+            foreach(var attribute in entry.Attributes.OfType<ConstructorOrPropertyAttribute>())
             {
-                ValidateAttributePostMerge(entryType, attribute);
+                ValidateConstructorOrPropertyAttribute(entryType, attribute);
             }
-
-            // checking overlapping irqs is here because ValidateAttributePreMerge will find sources for default irqs
-            // and this method assumes that such operation has already happened
-            CheckOverlappingIrqs(entry.Attributes.OfType<IrqAttribute>());
-            entry.FlattenIrqAttributes();
+            ValidateIrqAttributes(entryType, entry.Attributes.OfType<IrqAttribute>());
+            entry.Attributes = IrqAttribute.Flatten(entry.Attributes);
 
             if(entry.RegistrationInfos != null)
             {
@@ -912,7 +947,8 @@ namespace Antmicro.Renode.PlatformDescription
                     }
                     // at this moment all irq attributes are of simple type (i.e. a->b@c)
                     var destinationReference = attribute.DestinationPeripheral.Reference;
-                    var destination = variableStore.GetVariableFromReference(destinationReference).Value;
+                    var destinationVariable = variableStore.GetVariableFromReference(destinationReference);
+                    var destination = destinationVariable.Value;
 
                     IGPIO source;
                     IGPIOReceiver destinationReceiver;
@@ -920,7 +956,19 @@ namespace Antmicro.Renode.PlatformDescription
                     var irqEnd = multiplexedAttributes.Sources.Single().Ends.Single();
                     if(irqEnd.PropertyName != null)
                     {
-                        source = (IGPIO)GetGpioProperties(objectType).Single(x => x.Name == irqEnd.PropertyName).GetValue(objectToSetOn);
+                        if(!TryGetGpioMember(objectType, irqEnd.PropertyName, out var gpioMember))
+                        {
+                            HandleError(ParsingError.IrqSourceDoesNotExist, multiplexedAttributes,
+                                        $"Property '{irqEnd.PropertyName}' does not exist in '{objectType}'.", false);
+                            continue;
+                        }
+
+                        source = GetMemberValue(gpioMember, objectToSetOn) switch
+                        {
+                            GPIO gpio => gpio,
+                            IEnumerable<GPIO> gpios => GetIndexedGpio(gpios, irqEnd, multiplexedAttributes),
+                            _ => null
+                        };
 
                         if(source == null)
                         {
@@ -964,7 +1012,7 @@ namespace Antmicro.Renode.PlatformDescription
                         destinationReceiver = (IGPIOReceiver)destination;
                     }
 
-                    var key = new IrqDestination(destinationReference.Value, localIndex, index);
+                    var key = new IrqDestination(destinationVariable, localIndex, index);
                     if(irqCombiners.TryGetValue(key, out var combinerConnection))
                     {
                         // Connect the first one to the old destination
@@ -1166,141 +1214,120 @@ namespace Antmicro.Renode.PlatformDescription
             return true;
         }
 
-        private void ValidateAttributePostMerge(Type objectType, Syntax.Attribute syntaxAttribute)
+        private void ValidateConstructorOrPropertyAttribute(Type objectType, ConstructorOrPropertyAttribute attribute)
         {
-            var ctorOrPropertyAttribute = syntaxAttribute as ConstructorOrPropertyAttribute;
-            if(ctorOrPropertyAttribute != null)
+            if(attribute.IsPropertyAttribute)
             {
-                if(ctorOrPropertyAttribute.IsPropertyAttribute)
+                var name = attribute.Name;
+                var propertyInfo = objectType.GetProperty(name);
+                if(propertyInfo != null)
                 {
-                    var name = ctorOrPropertyAttribute.Name;
-                    var propertyInfo = objectType.GetProperty(name);
-                    if(propertyInfo != null)
-                    {
-                        ValidateProperty(propertyInfo, ctorOrPropertyAttribute);
-                    }
-                    else
-                    {
-                        HandleError(ParsingError.PropertyDoesNotExist, syntaxAttribute,
-                                    string.Format("Property '{0}' does not exist in type '{1}.", ctorOrPropertyAttribute.Name, objectType), false);
-                    }
-                    ctorOrPropertyAttribute.Property = propertyInfo;
-                    return;
+                    ValidateProperty(propertyInfo, attribute);
+                }
+                else
+                {
+                    HandleError(ParsingError.PropertyDoesNotExist, attribute,
+                                string.Format("Property '{0}' does not exist in type '{1}.", attribute.Name, objectType), false);
+                }
+                attribute.Property = propertyInfo;
+                return;
+            }
+
+            var objectValue = attribute.Value as ObjectValue;
+            var referenceValue = attribute.Value as ReferenceValue;
+            if(referenceValue != null)
+            {
+                ValidateReference(referenceValue);
+            }
+            if(objectValue != null)
+            {
+                ValidateObjectValue(string.Format("Constructor parameter {0}", attribute.Name), new[] { typeof(object) }, objectValue);
+            }
+        }
+
+        private void ValidateIrqAttribute(Type objectType, IrqAttribute irqAttribute)
+        {
+            if(irqAttribute.Sources == null)
+            {
+                var gpioProperties = GetGpioProperties(objectType).ToArray();
+                if(gpioProperties.Length == 0)
+                {
+                    HandleError(ParsingError.IrqSourceDoesNotExist, irqAttribute,
+                                $"Type '{objectType}' does not contain any property of type GPIO.", false);
                 }
 
-                var objectValue = ctorOrPropertyAttribute.Value as ObjectValue;
-                var referenceValue = ctorOrPropertyAttribute.Value as ReferenceValue;
-                if(referenceValue != null)
+                // If we get more than one property, try to further narrow the list - search if there is one with DefaultInterruptAttribute
+                var candidates = gpioProperties.Length == 1 ? gpioProperties
+                    : gpioProperties.Where(p => p.IsDefined(typeof(DefaultInterruptAttribute))).ToArray();
+                // Now, there are the following possibilities:
+                // (1) either there is only one GPIO in the peripheral model
+                // (2) there are multiple GPIOs but one is marked with DefaultInterruptAttribute
+                // (3) there are multiple GPIOs but none is marked with DefaultInterruptAttribute
+                // (4) there are multiple GPIOs and several are marked with DefaultInterruptAttribute
+                // The clause below covers options (3) and (4) - it impossible to determine default interrupt here.
+                if(candidates.Length != 1)
                 {
-                    ValidateReference(referenceValue);
+                    HandleError(ParsingError.AmbiguousDefaultIrqSource, irqAttribute,
+                                $"Ambiguous choice of default interrupt.\nThere are the following properties of GPIO type available: {Misc.PrettyPrintCollection(gpioProperties, e => e.Name)}.", false);
                 }
-                if(objectValue != null)
+                // we can now fill the missing source so that we can treat default irqs as normal ones from this point on
+                irqAttribute.SetDefaultSource(candidates[0].Name);
+            }
+
+            var sourceCount = irqAttribute.Sources.Sum(source => source.Ends.Count());
+            foreach(var destination in irqAttribute.Destinations)
+            {
+                var receiver = destination.DestinationPeripheral;
+                // irq -> none case
+                if(receiver == null)
                 {
-                    ValidateObjectValue(string.Format("Constructor parameter {0}", ctorOrPropertyAttribute.Name), new[] { typeof(object) }, objectValue);
+                    // for irq -> none arity is always correct
+                    continue;
+                }
+                if(!variableStore.TryGetVariableFromReference(receiver.Reference, out var variable))
+                {
+                    HandleError(ParsingError.IrqDestinationDoesNotExist, receiver,
+                                $"Irq destination '{receiver.Reference.Value}' does not exist.", true);
+                }
+
+                var receiverType = variable.VariableType;
+                if(receiver.LocalIndex.HasValue && !typeof(ILocalGPIOReceiver).IsAssignableFrom(receiverType))
+                {
+                    HandleError(ParsingError.NotLocalGpioReceiver, receiver,
+                                $"Used local irq destination, while type '{receiverType}' does not implement ILocalGPIOReceiver.", true);
+                }
+                if(!(typeof(IGPIOReceiver).IsAssignableFrom(receiverType) || typeof(ILocalGPIOReceiver).IsAssignableFrom(receiverType)))
+                {
+                    HandleError(ParsingError.IrqDestinationIsNotIrqReceiver, receiver,
+                                $"Type '{receiverType}' does not implement IGPIOReceiver or ILocalGPIOReceiver and cannot be a destination of interrupts.", false);
+                }
+
+                var destinationCount = destination.Destinations.Sum(end => end.Ends.Count());
+                if(sourceCount != destinationCount)
+                {
+                    HandleError(ParsingError.WrongIrqArity, irqAttribute,
+                                $"Irq arity does not match. It is {sourceCount} on the left side and {destinationCount} on the right side.", false);
                 }
             }
 
-            var irqAttribute = syntaxAttribute as IrqAttribute;
-            if(irqAttribute != null)
+            foreach(var source in irqAttribute.Sources)
             {
-                foreach(var attribute in irqAttribute.Destinations)
+                foreach(var end in source.Ends)
                 {
-                    Variable irqDestinationVariable;
-                    if(attribute.DestinationPeripheral != null)
+                    if(end.PropertyName != null)
                     {
-                        if(!variableStore.TryGetVariableFromReference(attribute.DestinationPeripheral.Reference, out irqDestinationVariable))
+                        var expectedType = end.IsIndexed ? typeof(IEnumerable<GPIO>) : typeof(GPIO);
+                        if(!TryGetGpioMember(objectType, end.PropertyName, out var member) || !expectedType.IsAssignableFrom(GetMemberType(member)))
                         {
-                            HandleError(ParsingError.IrqDestinationDoesNotExist, attribute.DestinationPeripheral,
-                                        string.Format("Irq destination '{0}' does not exist.", attribute.DestinationPeripheral.Reference.Value), true);
-                        }
-
-                        if(attribute.DestinationPeripheral.LocalIndex.HasValue && !typeof(ILocalGPIOReceiver).IsAssignableFrom(irqDestinationVariable.VariableType))
-                        {
-                            HandleError(ParsingError.NotLocalGpioReceiver, attribute.DestinationPeripheral,
-                                        string.Format("Used local irq destination, while type '{0}' does not implement ILocalGPIOReceiver.", irqDestinationVariable.VariableType), true);
+                            HandleError(ParsingError.IrqSourceDoesNotExist, source,
+                                        $"IRQ source '{end.ToShortString()}' in '{objectType}' requires a {(end.IsIndexed ? "collection of GPIOs" : "scalar GPIO")}.", true);
                         }
                     }
-                    else
+                    else if(!typeof(INumberedGPIOOutput).IsAssignableFrom(objectType))
                     {
-                        // irq -> none case
-                        irqDestinationVariable = null;
+                        HandleError(ParsingError.IrqSourceIsNotNumberedGpioOutput, source,
+                                    $"Type '{objectType}' is not a numbered gpio output, while numbered output was used.", true);
                     }
-
-                    if(irqAttribute.Sources == null)
-                    {
-                        var gpioProperties = GetGpioProperties(objectType).ToArray();
-                        if(gpioProperties.Length == 0)
-                        {
-                            HandleError(ParsingError.IrqSourceDoesNotExist, irqAttribute,
-                                        string.Format("Type '{0}' does not contain any property of type GPIO.", objectType), false);
-                        }
-                        if(gpioProperties.Length > 1)
-                        {
-                            // If we get more than one property, try to further narrow the list - search if there is one with DefaultInterruptAttribute
-                            gpioProperties = gpioProperties.Where(p => p.GetCustomAttribute(typeof(DefaultInterruptAttribute)) != null).ToArray();
-                        }
-                        // Now, there are the following possibilities:
-                        // (1) either there is only one GPIO in the peripheral model
-                        // (2) there are multiple GPIOs but one is marked with DefaultInterruptAttribute
-                        // (3) there are multiple GPIOs but none is marked with DefaultInterruptAttribute
-                        // (4) there are multiple GPIOs and several are marked with DefaultInterruptAttribute
-                        // The clause below covers options (3) and (4) - it impossible to determine default interrupt here.
-                        if(gpioProperties.Length != 1)
-                        {
-                            HandleError(ParsingError.AmbiguousDefaultIrqSource, irqAttribute,
-                                        "Ambiguous choice of default interrupt." +
-                                        $"\nThere are the following properties of GPIO type available: {Misc.PrettyPrintCollection(GetGpioProperties(objectType), e => e.Name)}.",
-                                        false);
-                        }
-                        // we can now fill the missing source so that we can treat default irqs as normal ones from this point on
-                        irqAttribute.SetDefaultSource(gpioProperties[0].Name);
-                    }
-                    else
-                    {
-                        if(attribute.Destinations != null)
-                        {
-                            // for irq -> none arity is always correct
-                            var leftArity = irqAttribute.Sources.Sum(x => x.Ends.Count());
-                            var rightArity = attribute.Destinations.Sum(x => x.Ends.Count());
-                            if(leftArity != rightArity)
-                            {
-                                HandleError(ParsingError.WrongIrqArity, irqAttribute,
-                                            string.Format("Irq arity does not match. It is {0} on the left side and {1} on the right side.", leftArity, rightArity), false);
-                            }
-                        }
-
-                        foreach(var source in irqAttribute.Sources)
-                        {
-                            foreach(var end in source.Ends)
-                            {
-                                if(end.PropertyName != null)
-                                {
-                                    var gpioProperty = objectType.GetProperty(end.PropertyName);
-                                    if(gpioProperty == null || gpioProperty.PropertyType != typeof(GPIO))
-                                    {
-                                        HandleError(ParsingError.IrqSourceDoesNotExist, source,
-                                                    string.Format("Property '{0}' does not exist in '{1}' or is not of the GPIO type.", end.PropertyName, objectType), true);
-                                    }
-                                }
-                                else
-                                {
-                                    if(!typeof(INumberedGPIOOutput).IsAssignableFrom(objectType))
-                                    {
-                                        HandleError(ParsingError.IrqSourceIsNotNumberedGpioOutput, source,
-                                                    string.Format("Type '{0}' is not a numbered gpio output, while numbered output was used.", objectType), true);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if(irqDestinationVariable != null &&
-                        !(typeof(IGPIOReceiver).IsAssignableFrom(irqDestinationVariable.VariableType) || typeof(ILocalGPIOReceiver).IsAssignableFrom(irqDestinationVariable.VariableType)))
-                    {
-                        HandleError(ParsingError.IrqDestinationIsNotIrqReceiver, attribute.DestinationPeripheral,
-                                    string.Format("Type '{0}' does not implement IGPIOReceiver or ILocalGPIOReceiver and cannot be a destination of interrupts.", irqDestinationVariable.VariableType), false);
-                    }
-                    return;
                 }
             }
         }
@@ -1376,9 +1403,9 @@ namespace Antmicro.Renode.PlatformDescription
                 HandleError(ParsingError.TypeMismatch, value,
                             string.Format("{0} of {1} is not assignable from object of type '{2}'.", friendlyName, typeListing, objectValueType), false);
             }
-            foreach(var attribute in value.Attributes)
+            foreach(var attribute in value.Attributes.OfType<ConstructorOrPropertyAttribute>())
             {
-                ValidateAttributePostMerge(objectValueType, attribute);
+                ValidateConstructorOrPropertyAttribute(objectValueType, attribute);
             }
             if(value.Attributes.Any(x => x is PreinitAttribute))
             {
@@ -1402,6 +1429,18 @@ namespace Antmicro.Renode.PlatformDescription
                                 string.Format("{1} '{0}' is used more than once.", attribute.Name, attribute.IsPropertyAttribute ? "Property" : "Constructor argument"), false);
                 }
             }
+        }
+
+        private void ValidateIrqAttributes(Type objectType, IEnumerable<IrqAttribute> attributes)
+        {
+            foreach(var attribute in attributes)
+            {
+                ValidateIrqAttribute(objectType, attribute);
+            }
+
+            // checking overlapping irqs is here because ValidateIrqAttribute will find sources for default irqs
+            // and this method assumes that such operation has already happened
+            CheckOverlappingIrqs(attributes);
         }
 
         private void CheckOverlappingIrqs(IEnumerable<IrqAttribute> attributes)
@@ -2036,14 +2075,14 @@ namespace Antmicro.Renode.PlatformDescription
 
         private struct IrqDestination
         {
-            public IrqDestination(string peripheralName, int? localIndex, int index)
+            public IrqDestination(Variable peripheral, int? localIndex, int index)
             {
-                PeripheralName = peripheralName;
+                Peripheral = peripheral;
                 LocalIndex = localIndex;
                 Index = index;
             }
 
-            public readonly string PeripheralName;
+            public readonly Variable Peripheral;
             public readonly int? LocalIndex;
             public readonly int Index;
         }

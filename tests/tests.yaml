@@ -27,9 +27,16 @@
 - tests/unit-tests/arm-semihosting.robot
 - tests/unit-tests/riscv-zcb-zcmp-zcmt-extensions.robot
 - tests/unit-tests/hst-delayed-cpu-registration.robot
-- tests/unit-tests/riscv-isa-tests.robot
+- tests/unit-tests/riscv-isa-tests/riscv-isa-tests-1.robot
+- tests/unit-tests/riscv-isa-tests/riscv-isa-tests-2.robot
+- tests/unit-tests/riscv-isa-tests/riscv-isa-tests-3.robot
 - tests/unit-tests/riscv-vector-csr.robot
-- tests/unit-tests/riscv-arch-tests.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-1.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-2.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-3.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-4.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-5.robot
+- tests/unit-tests/riscv-arch-tests/riscv-arch-tests-6.robot
 - tests/example.robot
 - tests/platforms/CC2538/cc2538_cryptoprocessor.robot
 - tests/platforms/QuarkC1000.robot
@@ -46,7 +53,6 @@
 - tests/platforms/PicoSoC.robot
 - tests/platforms/MiV/MiV.robot
 - tests/platforms/STM32F103.robot
-- tests/unit-tests/demos.robot
 - tests/unit-tests/robot-integration.robot
 - tests/unit-tests/riscv-unit-tests.robot
 - tests/unit-tests/riscv-andestar-v5.robot
@@ -117,6 +123,7 @@
 - tests/unit-tests/arm-cortex-m-fpv5.robot
 - tests/unit-tests/arm-ethos/arm-ethos.robot
 - tests/unit-tests/arm-ethos/u85-resize.robot
+- tests/unit-tests/arm-ethos/u85-pooling.robot
 - tests/unit-tests/log-tests.robot
 - tests/unit-tests/hex.robot
 - tests/unit-tests/big-endian-watchpoint.robot
@@ -206,6 +213,7 @@
 - tests/unit-tests/zephyr-mode.robot
 - tests/unit-tests/zephyr-ram-console.robot
 - tests/unit-tests/array_memory.robot
+- tests/unit-tests/access_modes.robot
 - tests/unit-tests/riscv-zbb-extension.robot
 - tests/unit-tests/register-read-caching.robot
 - tests/unit-tests/symbols.robot
@@ -224,6 +232,8 @@
 - tests/unit-tests/function-names.robot
 - tests/peripherals/AK09918.robot
 - tests/peripherals/STM32SDMMC.robot
+- tests/platforms/Andes-AE350_A25_SMP.robot
+- tests/platforms/Andes-AE350_D25F.robot
 - tests/platforms/Andes-AE350_N25.robot
 - tests/platforms/ARM_Cortex-R8.robot
 - tests/platforms/atsamd51g19a.robot
@@ -294,6 +304,9 @@
 - tests/unit-tests/arm-cortex-m-interrupts.robot
 - tests/native-interface/bus-handlers.robot
 - tests/native-interface/lockstep.robot
+- tests/native-interface/custom-commands.robot
+- tests/native-interface/cpu-control.robot
+- tests/native-interface/machine-control.robot
 - tests/platforms/ramn-terminal.robot
 - tests/peripherals/ST7789.robot
 - tests/peripherals/Designware_PCIe.robot
@@ -318,6 +331,21 @@
 - tests/platforms/SiLabs/openthread.robot
 - tests/platforms/SiLabs/railtest.robot
 - tests/platforms/SiLabs/zigbee.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp.resource
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_can.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_date.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_device.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_devmem.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_flashstore.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_hwinfo.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_i2c.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_kernel.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_led.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_net.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_potentiometer.robot
+- tests/platforms/stm32h7_renode_reference_platform/stm32h7_rrp_demo_sensor.robot
+- tests/platforms/nucleo_c56re.robot
+- tests/peripherals/NXP_S32K3XX_ADC.robot
 
 - signal_handling:
   - tests/unit-tests/signal_handling.robot
@@ -363,5 +391,8 @@
 - ports_3347_3348:
   - tests/platforms/SiLabs/zigbee_ncp.robot
 
-- ports_3451_3452:
+- ports_3349_3350:
   - tests/platforms/SiLabs/ble_ncp.robot
+
+- ports_3451_3452:
+  - tests/unit-tests/demos.robot

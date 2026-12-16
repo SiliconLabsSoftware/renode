@@ -1,7 +1,9 @@
 *** Settings ***
 Suite Setup                     Custom Suite Setup
 Suite Teardown                  Custom Suite Teardown
+Test Teardown                   Custom Test Teardown
 Library                         OperatingSystem
+Library                         fuse_server.py
 
 *** Variables ***
 ${UART}                         sysbus.uart0
@@ -18,6 +20,15 @@ ${SHARED_DIR}                   shareddir
 ${VIRTIOFS_TAG}                 "MySharedDir"
 ${SYSTEM}=                      Evaluate         platform.system()    modules=platform
 ${DISK_ID}                      VirtIOBlkIdIdMaxSize
+${STRESS_ITERATIONS}=           3475    # Empirical value to reach a descriptor index that overflows MAX_UINT16
+${STRESS_SCRIPT}=               SEPARATOR=\n
+...                             set -e
+...                             for i in $(echo 'for (i=1; i <= ${STRESS_ITERATIONS}; i++) i' | bc); do
+...                             echo "$i/${STRESS_ITERATIONS}"
+...                             echo "$i" > ${SHARED_DIR}/$i.txt
+...                             cat ${SHARED_DIR}/$i.txt > /dev/null
+...                             rm ${SHARED_DIR}/$i.txt
+...                             done
 
 *** Keywords ***
 Custom Suite Setup
@@ -37,6 +48,10 @@ Custom Suite Teardown
     Remove File                 ${DRIVE_PATH}
     Remove File                 ${FS_PATH}
     Renode Suite Teardown
+
+Custom Test Teardown
+    Run Process                 rm    ${SOCK_PATH}
+    Renode Test Teardown
 
 Create Machine VirtIOBlock
     Execute Command             $fdt=@https://dl.antmicro.com/projects/renode/virtio-hifive_unleashed.dtb-s_10640-08834542504afb748827fdca52515f156e971d5f
@@ -61,6 +76,7 @@ Setup Machine VirtIOBlock
     Wait For Prompt On Uart     ${PROMPT}
     Execute Command             virtioblk LoadImage @${DRIVE_PATH} true
     Wait For Prompt On Uart     ${PROMPT}
+    # Suppress messages from kernel space to avoid interleaved messages while UartTester waits for a line
     Write Line To Uart          dmesg -n 1
     Wait For Prompt On Uart     ${PROMPT}
     Write Line To Uart          mkdir /mnt/drive
@@ -72,6 +88,9 @@ Setup Machine VirtIOFS
     Wait For Prompt On Uart     buildroot login: 
     Write Line To Uart          root
     Wait For Line On Uart       root login on 'console'
+    Wait For Prompt On Uart     ${PROMPT}
+    # Suppress messages from kernel space to avoid interleaved messages while UartTester waits for a line
+    Write Line To Uart          dmesg -n 1
     Wait For Prompt On Uart     ${PROMPT}
     Write Line To Uart          mkdir ${SHARED_DIR}
     Wait For Prompt On Uart     ${PROMPT}
@@ -99,9 +118,7 @@ Read Shared Directory
     Wait For Prompt On Uart     ${PROMPT}
     Write Line To Uart          cat ${SHARED_DIR}/${SHARED_FILE}
     Wait For Prompt On Uart     ${INPUT}
-    Sleep                       5s
     Terminate Process           ${FS_PROCESS}    kill=true
-    Run Process                 rm    ${SOCK_PATH}
 
 Should Boot
     Create Machine VirtIOBlock
@@ -170,3 +187,50 @@ Non ASCII Disk Id Should Be Encoded As ASCII
     ${diskId}=          Execute Command     blk DiskId
     Should Be Equal     ${diskId.strip()}   MY?DISK
     Wait For Log Entry  contains non-ASCII characters, they will be replaced with '?'
+
+Should Handle A Lot Of IO Operations
+    [Tags]                      exclude_windows    exclude_osx  exclude_host_aarch64
+    # Unix domain sockets
+
+    Setup Shared Directory
+    ${FS_PROCESS}=              Start Process    ${FS_PATH}    ${SHARED_DIR}    --socket    ${SOCK_PATH}
+
+    Create Machine VirtIOFS
+    Create Terminal Tester      ${UART}     timeout=600
+    Start Emulation
+
+    Setup Machine VirtIOFS
+    Write Line To Uart          ls -al ${SHARED_DIR}
+    Wait For Prompt On Uart     ^${PROMPT}$     treatAsRegex=true
+    Create File                 ${SHARED_DIR}/script.sh    ${STRESS_SCRIPT}
+    Write Line To Uart          cat ${SHARED_DIR}/script.sh
+    Wait For Prompt On Uart     ${PROMPT}
+
+    Write Line To Uart          sh ${SHARED_DIR}/script.sh
+    Wait For Prompt On Uart     ^${PROMPT}$     treatAsRegex=true
+
+    Write Line To Uart          echo $?
+    Wait For Line On Uart       ^0$     treatAsRegex=true
+
+    Terminate Process           ${FS_PROCESS}    kill=true
+
+Should Gracefully Handle Closed Socket
+    [Tags]                      exclude_windows    exclude_osx  exclude_host_aarch64   # Unix domain sockets
+    # If there is something wrong in socket handling, Renode might be stuck. Let's use a small
+    # timeout to detect such issues sooner.
+    [Timeout]                   5min
+
+    ${SERVER} =                 Start Fuse Server   ${SOCK_PATH}
+    Create Machine VirtIOFS
+    ${CONN} =                   Wait For Fuse Client    ${SERVER}
+
+    Create Terminal Tester      ${UART}
+    Setup Machine VirtIOFS
+
+    Get Fuse Message    ${CONN}             timeout=10
+    Send Data           ${CONN}     foo     timeout=10
+    Send Data           ${CONN}     bar     timeout=10
+
+    Create Log Tester               0
+    Close Fuse Client Socket    ${CONN}
+    Wait For Log Entry    Socket closed (6 bytes received

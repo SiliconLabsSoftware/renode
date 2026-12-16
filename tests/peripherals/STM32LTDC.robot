@@ -1,7 +1,7 @@
 *** Variables ***
 ${BIN}                      @https://dl.antmicro.com/projects/renode/zephyr-stm32h747i-display.elf-s_1312828-55334a5ed1b3104c7033b0f3f55e9eb451fafc71
 ${SHADOW_CONTROL}           0x24
-${SHADOW_RELOAD_NOW}        0
+${SHADOW_RELOAD_NOW}        0x1
 ${LINE_COUNT}               0xb4
 ${FIFO_UNDERRUN_INT}        2
 ${INTERRUPT_STATUS}         0x38
@@ -31,13 +31,20 @@ Should Have FIFO Underrun Interrupt
         Should Be Equal As Integers  ${int_bit}  0
     END
 
+Wait For LTDC Repaint
+    ${fps}=                 Execute Command  ltdc FramesPerVirtualSecond
+    ${virtual_wait}=        Evaluate  1 / ${fps}
+    Execute Command         pause
+    Execute Command         emulation RunFor "${virtual_wait}s"
+    Execute Command         start
+
+
 *** Test Cases ***
 Should Emit FIFO Underrun Interrupt
-    [Tags]                  skip_windows  # this test fails only on windows
     Setup Machine
     Execute Command         ltdc WriteDoubleWord ${LINE_COUNT} 0  # Set line count to 0
     Execute Command         ltdc WriteDoubleWord ${SHADOW_CONTROL} ${SHADOW_RELOAD_NOW}  # Reload shadow registers
-    Sleep  1.5  # Wait for LTDC to redraw
+    Wait For LTDC Repaint
     Should Have FIFO Underrun Interrupt  True
 
 Should Shadow Registers
@@ -45,10 +52,9 @@ Should Shadow Registers
     ${og_line_count}=       Execute Command  ltdc ReadDoubleWord ${LINE_COUNT}
     Execute Command         ltdc WriteDoubleWord ${LINE_COUNT} 0  # Set line count to 0
     # Don't reload shadow
-    Sleep  1.5  # Wait for LTDC to redraw
+    Wait For LTDC Repaint
     Should Have FIFO Underrun Interrupt  False
     Execute Command         ltdc WriteDoubleWord ${LINE_COUNT} ${og_line_count} # Restore line count
     Execute Command         gpioPortA.button PressAndRelease
-    # Wait For Update
-    Sleep  1.5  # Wait for LTDC to redraw
+    Wait For LTDC Repaint
     Should Have FIFO Underrun Interrupt  False

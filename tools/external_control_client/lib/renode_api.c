@@ -48,6 +48,11 @@ struct renode_can {
     int32_t id;
 };
 
+struct renode_cpu {
+    renode_machine_t *machine;
+    int32_t id;
+};
+
 struct renode_bus_context {
     renode_machine_t *machine;
     int32_t id;
@@ -262,6 +267,7 @@ static renode_error_t *invoke_callback(renode_connection_t *conn, uint16_t id, a
             free(can_data);
             return result;
         case TIME_ELAPSED_CALLBACK:
+        case MACHINE:
             assert_response(size == sizeof(renode_time_t), ERRMSG_UNEXPECTED_RESPONSE_PAYLOAD_SIZE);
 
             renode_time_t timestamp;
@@ -341,7 +347,7 @@ static renode_error_t *invoke_callback(renode_connection_t *conn, uint16_t id, a
 
             return err;
         case CUSTOM_COMMAND_CALLBACK:
-            assert_response(size >= 1, ERRMSG_UNEXPECTED_RESPONSE_PAYLOAD_SIZE);
+            assert_response(size >= sizeof(renode_custom_command_event_data_t), ERRMSG_UNEXPECTED_RESPONSE_PAYLOAD_SIZE);
 
             //  We need to insert null byte at the end of the string to make it valid in C
             renode_custom_command_event_data_t *command_data = xmalloc(size + 1);
@@ -350,7 +356,7 @@ static renode_error_t *invoke_callback(renode_connection_t *conn, uint16_t id, a
             command_data->command[last_string_index] = '\0';
 
             renode_custom_command_response_data_t *response =
-                (renode_custom_command_response_data_t *)commands[ed](NULL, command_data);
+                (renode_custom_command_response_data_t *)commands[ed](callback_user_data[ed], command_data);
 
             char *message = (response == NULL) ? "Callback returned nullptr" : response->response_string;
             bool command_valid = (response == NULL) ? false : response->command_valid;
@@ -358,6 +364,7 @@ static renode_error_t *invoke_callback(renode_connection_t *conn, uint16_t id, a
             result = renode_connection_send_response(conn, id, RESPONSE_HEADER(cmd, command_valid ? TYPE_SUCCESS : TYPE_ERROR),
                                                      { message, strlen(message) });
             free(response);
+            free(command_data);
             return result;
         default:
             return renode_connection_send_response(conn, id, RESPONSE_HEADER(cmd, TYPE_INVALID_COMMAND));
@@ -388,6 +395,30 @@ renode_error_t *renode_get_machine(renode_t *renode, const char *name, renode_ma
     (*machine)->md = id;
 
     return NO_ERROR;
+}
+
+typedef enum {
+    MACHINE_RESET = 0,
+    MACHINE_REGISTER_RESET_EVENT,
+} machine_operation_t;
+
+renode_error_t *renode_reset_machine(renode_machine_t *machine)
+{
+    uint8_t operation = MACHINE_RESET;
+    return renode_connection_send_request(machine->renode->conn, generic_response_handler, NULL, REQUEST_HEADER(MACHINE),
+                                          { &machine->md, sizeof(machine->md) }, { &operation, sizeof(operation) });
+}
+
+renode_error_t *renode_register_machine_reset_callback(renode_machine_t *machine, void *user_data,
+                                                       renode_machine_reset_callback_t callback)
+{
+    int32_t ed;
+    return_error_if_fails(register_callback((raw_callback_t)callback, user_data, &ed));
+
+    uint8_t operation = MACHINE_REGISTER_RESET_EVENT;
+    return renode_connection_send_request(machine->renode->conn, generic_response_handler, NULL, REQUEST_HEADER(MACHINE),
+                                          { &machine->md, sizeof(machine->md) }, { &operation, sizeof(operation) },
+                                          { &ed, sizeof(ed) });
 }
 
 static const char *time_unit_to_string(renode_time_unit_t unit)
@@ -549,6 +580,7 @@ renode_error_t *renode_register_time_elapsed_callback(renode_t *renode, void *us
 
 typedef enum {
     CUSTOM_COMMAND_REGISTER,
+    CUSTOM_COMMAND_RUN,
 } custom_command_operation_t;
 
 typedef struct {
@@ -570,6 +602,36 @@ renode_error_t *renode_register_custom_command_callback(renode_t *renode, void *
     return_error_if_fails(register_command((raw_command_t)callback, user_data, &ed));
     return renode_connection_send_request(renode->conn, generic_response_handler, &cmd, REQUEST_HEADER(CUSTOM_COMMAND_CALLBACK),
                                           { &cmd.header, sizeof(cmd.header) }, { &ed, sizeof(ed) }, );
+}
+
+static renode_error_t *monitor_command_output_handler(renode_connection_t *conn, const void *response, size_t size,
+                                                      void *user_data)
+{
+    (void)conn;
+
+    message_payload_t header;
+    const void *data;
+    uint32_t data_size;
+
+    return_error_if_fails(parse_response(response, size, &header, &data, &data_size));
+
+    char **output = user_data;
+    if(output != NULL) {
+        *output = xmalloc(data_size + 1);
+        memcpy(*output, data, data_size);
+        (*output)[data_size] = '\0';
+    }
+    return NO_ERROR;
+}
+
+renode_error_t *renode_run_monitor_command(renode_t *renode, const char *command, char **output)
+{
+    assert(renode != NULL && command != NULL);
+
+    uint8_t operation = CUSTOM_COMMAND_RUN;
+    return renode_connection_send_request(renode->conn, monitor_command_output_handler, output,
+                                          REQUEST_HEADER(CUSTOM_COMMAND_CALLBACK), { &operation, sizeof(operation) },
+                                          { command, strlen(command) });
 }
 
 renode_error_t *renode_get_adc(renode_machine_t *machine, const char *name, renode_adc_t **adc)
@@ -763,6 +825,75 @@ renode_error_t *renode_register_gpio_state_change_callback(renode_gpio_t *gpio, 
 
     return renode_connection_send_request(gpio->machine->renode->conn, generic_response_handler, &cmd, REQUEST_HEADER(GPIO),
                                           { &cmd.header, sizeof(cmd.header) }, { &ed, sizeof(ed) });
+}
+
+renode_error_t *renode_get_cpu(renode_machine_t *machine, const char *name, renode_cpu_t **cpu)
+{
+    int32_t id;
+    return_error_if_fails(renode_get_instance_descriptor(machine, CPU, name, &id));
+
+    *cpu = xmalloc(sizeof(renode_cpu_t));
+    (*cpu)->machine = machine;
+    (*cpu)->id = id;
+
+    return NO_ERROR;
+}
+
+typedef enum {
+    CPU_GET_PC = 0,
+    CPU_SET_PC,
+    CPU_IS_HALTED,
+    CPU_SET_HALTED,
+} cpu_operation_t;
+
+//  Where the response handler stores the response data of a CPU request.
+typedef struct {
+    void *data;
+    size_t size;
+} cpu_result_t;
+
+static renode_error_t *cpu_handler(renode_connection_t *conn, const void *data, size_t size, void *user_data)
+{
+    (void)conn;
+
+    cpu_result_t *result = user_data;
+    assert_fmsg(size == result->size, "Expected %zu bytes, but received: %zu", result->size, size);
+    if(size > 0) {
+        memcpy(result->data, data, size);
+    }
+    return NO_ERROR;
+}
+
+static renode_error_t *cpu_request(renode_cpu_t *cpu, const uint8_t *request, size_t request_size, void *result,
+                                   size_t result_size)
+{
+    cpu_result_t expected = { result, result_size };
+    return renode_connection_send_request(cpu->machine->renode->conn, generic_response_handler, &expected, REQUEST_HEADER(CPU),
+                                          { &cpu->id, sizeof(cpu->id) }, { request, request_size });
+}
+
+renode_error_t *renode_get_cpu_pc(renode_cpu_t *cpu, uint64_t *pc)
+{
+    return cpu_request(cpu, (uint8_t[]) { CPU_GET_PC }, 1, pc, sizeof(*pc));
+}
+
+renode_error_t *renode_set_cpu_pc(renode_cpu_t *cpu, uint64_t pc)
+{
+    struct __attribute__((packed)) {
+        uint8_t operation;
+        uint64_t pc;
+    } request = { CPU_SET_PC, pc };
+    return cpu_request(cpu, (const uint8_t *)&request, sizeof(request), NULL, 0);
+}
+
+renode_error_t *renode_is_cpu_halted(renode_cpu_t *cpu, bool *halted)
+{
+    return cpu_request(cpu, (uint8_t[]) { CPU_IS_HALTED }, 1, halted, sizeof(*halted));
+}
+
+renode_error_t *renode_set_cpu_halted(renode_cpu_t *cpu, bool halted)
+{
+    return cpu_request(cpu, (uint8_t[]) { CPU_SET_HALTED, halted }, 2, NULL, 0);
 }
 
 typedef enum {
@@ -1058,8 +1189,6 @@ static renode_error_t *generic_response_handler(renode_connection_t *conn, const
                "Tried to invoke a response handler with a request");
 
     switch(header.command) {
-        case RUN_FOR:
-            return NO_ERROR;  //  This command doesn't return any data (The success status means that run_for has finished)
         case GET_TIME:
             return current_time_handler(conn, data, data_size, ud);
         case GET_MACHINE:
@@ -1070,16 +1199,16 @@ static renode_error_t *generic_response_handler(renode_connection_t *conn, const
             return gpio_handler(conn, data, data_size, ud);
         case SYSTEM_BUS:
             return sysbus_handler(conn, data, data_size, ud);
+        case RUN_FOR:
         case TIME_ELAPSED_CALLBACK:
-            return NO_ERROR;  //  This command doesn't return any data, we only care about a successful status
         case SPI:
-            return NO_ERROR;  //  This command doesn't return any data, we only care about a successful status
         case CAN_BUS:
-            return NO_ERROR;  //  This command doesn't return any data, we only care about a successful status
         case CUSTOM_COMMAND_CALLBACK:
-            return NO_ERROR;  //  This command doesn't return any data, we only care about a successful status
         case EMULATION:
-            return NO_ERROR;  //  This command doesn't return any data, we only care about a successful status
+        case MACHINE:
+            return NO_ERROR;  //  These commands don't return any data, we only care about a successful status
+        case CPU:
+            return cpu_handler(conn, data, data_size, ud);
         default:
             return create_fatal_error_static("Encountered a command without a response handler");
     }

@@ -340,15 +340,18 @@ function generate_build_target() {
 </Project>
 EOF
 
-  cp_u "$BUILD_TARGETS_FILE" "$BUILD_PROPS_PATH_WPF"
-  cp_u "$BUILD_TARGETS_FILE" "$BUILD_TARGETS_PATH"
+  for destination in "$BUILD_PROPS_PATH_WPF" "$BUILD_TARGETS_PATH"; do
+    if ! cmp -s "$BUILD_TARGETS_FILE" "$destination"; then
+      cp "$BUILD_TARGETS_FILE" "$destination"
+    fi
+  done
   rm "$BUILD_TARGETS_FILE"
 }
 
 generate_build_target
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
-TARGET="`get_path \"$PWD/Renode.sln\"`"
+TARGET="`get_path \"$PWD/Renode.slnx\"`"
 
 if $ON_LINUX; then
   PARAMS+=(p:WPFPath=$ROOT_PATH/lib/resources/libraries/WPF/$RID)

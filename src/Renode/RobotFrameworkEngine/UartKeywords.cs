@@ -5,6 +5,7 @@
 // Full license text is available in 'licenses/MIT.txt'.
 //
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Text;
 
@@ -96,7 +97,23 @@ namespace Antmicro.Renode.RobotFramework
             return DoTest(timeout, testerId, (tester, timeInterval) =>
             {
                 var result = tester.WaitFor(content, timeInterval, treatAsRegex, includeUnfinishedLine,
-                pauseEmulation ?? defaultPauseEmulation, matchNextLine ?? defaultMatchNextLine);
+                    pauseEmulation ?? defaultPauseEmulation, matchNextLine ?? defaultMatchNextLine);
+                if(result?.IsFailingString == true)
+                {
+                    throw new InvalidOperationException($"Terminal tester failed!\n\nTest failing entry has been found on UART:\n{result.Line}");
+                }
+                return result;
+            });
+        }
+
+        [RobotFrameworkKeyword]
+        public TerminalTesterResult WaitForSubsequentLinesOnUart(string[] content, float? timeout = null, int? testerId = null, bool treatAsRegex = false,
+            bool includeUnfinishedLine = false, bool? pauseEmulation = null, bool? matchFromNextLine = null)
+        {
+            return DoTest(timeout, testerId, (tester, timeInterval) =>
+            {
+                var result = tester.WaitFor(content, timeInterval, treatAsRegex, includeUnfinishedLine,
+                    pauseEmulation ?? defaultPauseEmulation, matchFromNextLine ?? defaultMatchNextLine);
                 if(result?.IsFailingString == true)
                 {
                     throw new InvalidOperationException($"Terminal tester failed!\n\nTest failing entry has been found on UART:\n{result.Line}");
@@ -111,11 +128,21 @@ namespace Antmicro.Renode.RobotFramework
         {
             return DoTest(timeout, testerId, (tester, timeInterval) =>
             {
-                var result = tester.WaitFor(content, timeInterval, treatAsRegex, includeUnfinishedLine,
-                    pauseEmulation ?? defaultPauseEmulation, matchFromNextLine ?? defaultMatchNextLine);
-                if(result?.IsFailingString == true)
+                var stopwatch = new Stopwatch();
+                TerminalTesterResult result = null;
+                foreach(var line in content)
                 {
-                    throw new InvalidOperationException($"Terminal tester failed!\n\nTest failing entry has been found on UART:\n{result.Line}");
+                    stopwatch.Start();
+                    result = tester.WaitFor(line, timeInterval, treatAsRegex, includeUnfinishedLine,
+                        pauseEmulation ?? defaultPauseEmulation, matchFromNextLine ?? defaultMatchNextLine);
+                    if(result?.IsFailingString == true)
+                    {
+                        stopwatch.Stop();
+                        throw new InvalidOperationException($"Terminal tester failed!\n\nTest failing entry has been found on UART:\n{result.Line}");
+                    }
+                    stopwatch.Stop();
+                    timeInterval -= TimeInterval.FromTimeSpan(stopwatch.Elapsed);
+                    stopwatch.Reset();
                 }
                 return result;
             });

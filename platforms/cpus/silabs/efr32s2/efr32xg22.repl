@@ -341,6 +341,7 @@ prs: Miscellaneous.SiLabs.SiLabs_PRS_1 @ {
     }
     prortc: prortc
     lpw: radio
+    ldma: ldma
 
 itm : Miscellaneous.SiLabs.SiLabs_ITM @ sysbus 0xE0000000
 

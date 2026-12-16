@@ -4,6 +4,7 @@ from Antmicro.Renode.Peripherals.Wireless import IEEE802_15_4Medium
 from Antmicro.Renode.Peripherals.CPU import ICpuSupportingGdb
 from Antmicro.Renode.Peripherals.CPU import RegisterValue
 from Antmicro.Renode.Peripherals.CPU import CpuAddressHook
+from Antmicro.Renode.Utilities import TimeSourceBaseExtensions
 from System import Action
 from System.IO import Stream
 import System
@@ -180,7 +181,7 @@ def create_node(name, board, elf_file, tester_interface, tester_timeout = DEFAUL
     # from disk. Renode itself can fetch URLs, but ELFSharp cannot.
     elf_file = _resolve_elf_path(elf_file)
     node = _e.add_mach(name)
-    node.load_repl(RENODE_BASE_PATH + "platforms/boards/silabs/" + board + ".repl")
+    node.load_repl(os.path.join(RENODE_BASE_PATH, "platforms", "boards", "silabs", board + ".repl"))
     node.load_elf(elf_file)
     _machine_name_to_elf_mapping[name] = elf_file
     _add_stubs(node, function_stubs, elf_file)
@@ -487,6 +488,12 @@ def assert_not_received(target, pattern, timeout=DEFAULT_ABSENCE_TIMEOUT, endlin
     time the window elapses, it returns normally. Use it to verify the absence
     of output, e.g. that a packet is not received on a different radio channel.
 
+    For TerminalTester targets, a successful absence (timeout) pauses the
+    emulation in the timeout sync callback — the same pattern as
+    ``TerminalTester.IsIdle`` — so the next test step starts from a
+    deterministic virtual time. ``WaitFor`` alone does not pause on timeout
+    even when ``pauseEmulation=True``.
+
     Args:
         target: Either a TerminalTester object (returned by create_node) or
                 a subprocess.Popen object (returned by launch_host_process).
@@ -504,6 +511,7 @@ def assert_not_received(target, pattern, timeout=DEFAULT_ABSENCE_TIMEOUT, endlin
     Examples:
         # Verify a node on a different channel does not receive the packet
         write_line(tx, "tx 1")
+        wait_for(tx, "\\(txEnd\\)", endline=True)
         assert_not_received(rx, "\\(rxPacket\\)")
     """
     if isinstance(target, subprocess.Popen):
@@ -546,8 +554,19 @@ def assert_not_received(target, pattern, timeout=DEFAULT_ABSENCE_TIMEOUT, endlin
             execute_monitor_command("pause")
     else:
         name = get_machine_name_from_tester(target)
+        machine = get_machine_from_tester(target)
+        # Pause in the timeout sync callback (IsIdle-style). Register before
+        # WaitFor so that, at the same virtual timestamp, PauseAll runs before
+        # WaitFor's timeout trigger (DelayedTask orders by Id).
+        timeout_ms = int(round(timeout * 1000))
+        pause_timeout = TimeSourceBaseExtensions.EnqueueTimeoutEvent(
+            machine.internal.LocalTimeSource,
+            timeout_ms,
+            Action(_e.internal.PauseAll),
+        )
         result = target.WaitFor(pattern=pattern, timeout=TimeInterval.FromSeconds(timeout), treatAsRegex=True, includeUnfinishedLine=not endline, pauseEmulation=True)
         if result is not None and not result.IsFailingString:
+            pause_timeout.Cancel()
             fail(f"Unexpected pattern '{pattern}' appeared from tester '{name}': {result.Line}")
 
 def start_gdb_server(tester, port, cpu=""):

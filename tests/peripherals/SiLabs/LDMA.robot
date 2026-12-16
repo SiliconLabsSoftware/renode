@@ -1,13 +1,22 @@
 *** Comments ***
-LDMA tests shared by the SiLabs_LDMA_0_1, SiLabs_LDMA_0_3 and SiLabs_LDMA_3_3 models. Every test
-runs once per model.
+LDMA tests shared by the SiLabs_LDMA_0_1, SiLabs_LDMA_0_3 and SiLabs_LDMA_3_3 models.
+Every test runs once per selected model.
+
+LDMA_VERSION selects the model, one of the values in @{LDMA_VERSIONS}. The test list passes it
+for each run. The default, all, runs every model.
 
 The IP versions expose the same programming model with different register offsets.
 
 The transfer tests program the channel descriptor registers directly. The write and synchronize
 tests place descriptors in RAM and fetch them with LINKLOAD.
 
+*** Settings ***
+Suite Setup                 Run Keywords  Setup  AND  Select LDMA Versions
+
 *** Variables ***
+# every model in this suite, see the test cases section
+@{LDMA_VERSIONS}             0_1  0_3  3_3
+${LDMA_VERSION}              all
 ${LDMA_CTRL}                  0x2000000
 ${CHANNEL0}                   0
 ${CHANNEL1}                   1
@@ -72,8 +81,46 @@ ${NO_MATCH}                   0x00000000
 # LINK in bit 1 and LINKADDR in bits 31:2
 ${LINK_TO_DESCRIPTOR_1}       0x20000012
 ${NO_LINK}                    0x00000000
+# LINK back to the first structure, which is what a loop does
+${LINK_TO_SELF}               0x20000002
+# LINKMODE relative in bit 0 and LINK in bit 1, with LINKADDR in bits 31:2 holding a displacement in
+# words: sixteen bytes forward, which is the next structure after CH0_DESCRIPTOR_0
+${LINK_RELATIVE_TO_DESCRIPTOR_1}  0x00000013
+# the last structure of a chain: LINKMODE relative, but nothing to link to
+${RELATIVE_NO_LINK}           0x00000001
+# structures placed away from the others, reached by software CH_LINK writes
+${SOFTWARE_LINK_DESCRIPTOR}   0x20000100
+${SOFTWARE_LINK_TARGET}       0x20001008
+${SOFTWARE_LINK_VALUE}        0x0BADF00D
+# the structure sixteen bytes after SOFTWARE_LINK_DESCRIPTOR
+${RELATIVE_LINK_DESCRIPTOR}   0x20000110
+${RELATIVE_LINK_TARGET}       0x2000100C
+${RELATIVE_LINK_VALUE}        0x0C0FFEE0
+# the absolute address of RELATIVE_LINK_DESCRIPTOR with bit 0 set, which software must not be able to make relative
+${SOFTWARE_LINK_WITH_MODE_BIT}  0x20000111
+# DECLOOPCNT is bit 22 of the control word
+${WRITE_LOOP_CTRL_DONEIEN}    0x00500002
+${ELSE_TARGET}                0x20001004
+# a register-programmed channel with DECLOOPCNT: GENERIC_CH_CTRL plus DECLOOPCNT (bit 22)
+${GENERIC_CH_CTRL_LOOP}         0x50710000
+# LINK in bit 1 and LINKADDR (absolute) pointing at CH0_DESCRIPTOR_0
+${LINK_TO_DESCRIPTOR_0}         0x20000002
+# LOOPCNT of one, so the first completed descriptor runs the counter out
+${LOOP_ONCE}                    0x1
+# Waiting for SYNCTRIG[3] to be set: MATCHVAL and MATCHEN carry the same value, so the layout
+# difference between the IP versions does not matter
+${MATCH_TRIG_3_SET}           0x00000808
 
 *** Keywords ***
+Select LDMA Versions
+    [Documentation]  Set the models the test cases loop over: the one named by LDMA_VERSION, or all.
+    IF  '${LDMA_VERSION}' == 'all'
+        Set Suite Variable      @{SELECTED_LDMA_VERSIONS}  @{LDMA_VERSIONS}
+    ELSE
+        Should Contain          ${LDMA_VERSIONS}  ${LDMA_VERSION}  msg=Unsupported LDMA_VERSION: ${LDMA_VERSION}
+        Set Suite Variable      @{SELECTED_LDMA_VERSIONS}  ${LDMA_VERSION}
+    END
+
 Create Machine
     [Arguments]                ${ldma_version}
     Reset Emulation
@@ -101,6 +148,8 @@ Configure Descriptor Match Layout
 Configure 0_1 And 0_3 Platform
     [Arguments]                ${model}
     Set Suite Variable         ${PER_CHANNEL_IRQ}  ${False}
+    Set Suite Variable         ${WRITE_COMMAND}  WriteDoubleWordToLdma
+    Set Suite Variable         ${READ_COMMAND}  ReadDoubleWordFromLdma
     ${repl}=                   Catenate  SEPARATOR=${\n}
     ...  """
     ...  ldma: DMA.${model} @ {
@@ -115,6 +164,8 @@ Configure 0_1 And 0_3 Platform
 
 Configure 3_3 Platform
     Set Suite Variable         ${PER_CHANNEL_IRQ}  ${True}
+    Set Suite Variable         ${WRITE_COMMAND}  WriteDoubleWordToLdma
+    Set Suite Variable         ${READ_COMMAND}  ReadDoubleWordFromLdma
     ${repl}=                   Catenate  SEPARATOR=${\n}
     ...  """
     ...  ldma: DMA.SiLabs_LDMA_3_3 @ {
@@ -143,6 +194,9 @@ Configure 0_1 And 0_3 Registers
     Set Suite Variable         ${LINKLOAD_REG}     0x0048
     Set Suite Variable         ${IF_REG}           0x0050
     Set Suite Variable         ${IEN_REG}          0x0054
+    Set Suite Variable         ${SYNCHWEN_REG}     0x0018
+    Set Suite Variable         ${SYNCHWSEL_REG}    0x001C
+    Set Suite Variable         ${CH0_LOOP_REG}     0x0060
     Configure Channel Registers  0x0064  0x0070
 
 Configure 3_3 Registers
@@ -159,6 +213,9 @@ Configure 3_3 Registers
     Set Suite Variable         ${LINKLOAD_REG}     0x004C
     Set Suite Variable         ${IF_REG}           0x0054
     Set Suite Variable         ${IEN_REG}          0x0058
+    Set Suite Variable         ${SYNCHWEN_REG}     0x001C
+    Set Suite Variable         ${SYNCHWSEL_REG}    0x0020
+    Set Suite Variable         ${CH0_LOOP_REG}     0x0074
     Configure Channel Registers  0x0078  0x0084
 
 Configure Channel Registers
@@ -171,11 +228,11 @@ Configure Channel Registers
 
 Write Register
     [Arguments]                 ${register}  ${value}
-    Execute Command             sysbus.ldma WriteDoubleWordToLdma ${register} ${value}
+    Execute Command             sysbus.ldma ${WRITE_COMMAND} ${register} ${value}
 
 Register Should Be Equal
     [Arguments]                 ${register}  ${expected}
-    ${read_val}=                Execute Command  sysbus.ldma ReadDoubleWordFromLdma ${register}
+    ${read_val}=                Execute Command  sysbus.ldma ${READ_COMMAND} ${register}
     Should Be Equal As Integers   ${read_val}  ${expected}
 
 Memory Should Be Equal
@@ -396,6 +453,29 @@ Clearing CHDONE Rearms The Channel
     Transfer Target Word Should Be Equal  0  ${SECOND_TRANSFER_VALUE}
     Register Should Be Equal      ${CHDONE_REG}  0x1
 
+Software Link Is Always Absolute
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    #a chain that follows a relative link and ends on a structure whose own LINKMODE is relative
+    Write Descriptor              ${CH0_DESCRIPTOR_0}  ${WRITE_CTRL_DONEIEN}  ${IMMEDIATE_VALUE}  ${WRITE_TARGET}  ${LINK_RELATIVE_TO_DESCRIPTOR_1}
+    Write Descriptor              ${CH0_DESCRIPTOR_1}  ${WRITE_CTRL_DONEIEN}  ${SECOND_TRANSFER_VALUE}  ${ELSE_TARGET}  ${RELATIVE_NO_LINK}
+    Link Load Channel             ${CHANNEL0}  ${CH0_DESCRIPTOR_0}
+    Memory Should Be Equal        ${WRITE_TARGET}  ${IMMEDIATE_VALUE}
+    Memory Should Be Equal        ${ELSE_TARGET}  ${SECOND_TRANSFER_VALUE}
+    #software writes CH_LINK with bit 0 clear, an absolute address. It must not be resolved relative to the
+    #relative structure that is still loaded
+    Write Descriptor              ${SOFTWARE_LINK_DESCRIPTOR}  ${WRITE_CTRL_DONEIEN}  ${SOFTWARE_LINK_VALUE}  ${SOFTWARE_LINK_TARGET}  ${NO_LINK}
+    Write Register                ${CHDONE_REG}  0x0
+    Link Load Channel             ${CHANNEL0}  ${SOFTWARE_LINK_DESCRIPTOR}
+    Memory Should Be Equal        ${SOFTWARE_LINK_TARGET}  ${SOFTWARE_LINK_VALUE}
+    #LINKMODE is read-only, so bit 0 of this software write has no effect. The address is still absolute, and the
+    #relative structure that is loaded does not change where the structure is fetched from
+    Write Descriptor              ${RELATIVE_LINK_DESCRIPTOR}  ${WRITE_CTRL_DONEIEN}  ${RELATIVE_LINK_VALUE}  ${RELATIVE_LINK_TARGET}  ${NO_LINK}
+    Write Register                ${CHDONE_REG}  0x0
+    Write Register                ${CH0_LINK_REG}  ${SOFTWARE_LINK_WITH_MODE_BIT}
+    Write Register                ${LINKLOAD_REG}  0x1
+    Memory Should Be Equal        ${RELATIVE_LINK_TARGET}  ${RELATIVE_LINK_VALUE}
+
 Request Disable Blocks A Link Load
     [Arguments]                 ${ldma_version}
     Create Machine              ${ldma_version}
@@ -516,106 +596,228 @@ Synchronize Structure Handshake Between Channels
     Register Should Be Equal      ${CHDONE_REG}  ${BOTH_CHANNELS}
     Register Should Be Equal      ${IF_REG}  ${BOTH_CHANNELS}
 
+Loop Counter Takes The Else Structure
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    #a write structure that links to itself and decrements LOOPCNT, followed in memory by the else structure
+    Write Descriptor              ${CH0_DESCRIPTOR_0}  ${WRITE_LOOP_CTRL_DONEIEN}  ${IMMEDIATE_VALUE}  ${WRITE_TARGET}  ${LINK_TO_SELF}
+    Write Descriptor              ${CH0_DESCRIPTOR_1}  ${WRITE_CTRL_DONEIEN}  ${SECOND_TRANSFER_VALUE}  ${ELSE_TARGET}  ${NO_LINK}
+    Write Register                ${CH0_LOOP_REG}  0x3
+    Link Load Channel             ${CHANNEL0}  ${CH0_DESCRIPTOR_0}
+    #without loop handling the self link would be followed forever, the else structure is reached only
+    #when the counter has run out
+    Memory Should Be Equal        ${WRITE_TARGET}  ${IMMEDIATE_VALUE}
+    Memory Should Be Equal        ${ELSE_TARGET}  ${SECOND_TRANSFER_VALUE}
+    Register Should Be Equal      ${CH0_LOOP_REG}  0x0
+    Register Should Be Equal      ${CHDONE_REG}  0x1
+    Register Should Be Equal      ${CHBUSY_REG}  0x0
+    Register Should Be Equal      ${CHSTATUS_REG}  0x0
+
+Loop Counter Does Not Affect Structures Without DECLOOPCNT
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    #the first structure does not set DECLOOPCNT, so it follows its link as before and LOOPCNT is untouched
+    Write Descriptor              ${CH0_DESCRIPTOR_0}  ${WRITE_CTRL_DONEIEN}  ${IMMEDIATE_VALUE}  ${WRITE_TARGET}  ${LINK_TO_DESCRIPTOR_1}
+    Write Descriptor              ${CH0_DESCRIPTOR_1}  ${WRITE_CTRL_DONEIEN}  ${SECOND_TRANSFER_VALUE}  ${ELSE_TARGET}  ${NO_LINK}
+    Write Register                ${CH0_LOOP_REG}  0x3
+    Link Load Channel             ${CHANNEL0}  ${CH0_DESCRIPTOR_0}
+    Memory Should Be Equal        ${WRITE_TARGET}  ${IMMEDIATE_VALUE}
+    Memory Should Be Equal        ${ELSE_TARGET}  ${SECOND_TRANSFER_VALUE}
+    Register Should Be Equal      ${CH0_LOOP_REG}  0x3
+
+Register Loop Counter Stops Without A Memory Descriptor
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    #a descriptor programmed through the registers was never loaded from memory, so there is no loop-else
+    #structure to take. The channel must stop rather than fetch the structure one past the link target,
+    #which holds a write that must not run
+    Write Descriptor            ${CH0_DESCRIPTOR_1}  ${WRITE_CTRL_DONEIEN}  ${SECOND_TRANSFER_VALUE}  ${ELSE_TARGET}  ${NO_LINK}
+    Write Register              ${CTRL_REG}  ${LDMA_CTRL}
+    Write Register              ${CH0_CTRL_REG}  ${GENERIC_CH_CTRL_LOOP}
+    Write Register              ${CH0_LOOP_REG}  ${LOOP_ONCE}
+    Write Register              ${CH0_LINK_REG}  ${LINK_TO_DESCRIPTOR_0}
+    Write Register              ${CHEN_REG}  0x1
+    Write Register              ${SWREQ_REG}  0x1
+    Register Should Be Equal    ${CH0_LOOP_REG}  0x0
+    Register Should Be Equal    ${CHDONE_REG}  0x1
+    Register Should Be Equal    ${CHSTATUS_REG}  0x0
+    Memory Should Be Equal      ${ELSE_TARGET}  0x0
+
+PRS Edge Sets And Clears Sync Trigger
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    #PRS channel 3 sets SYNCTRIG[3] on a rising edge and clears it on a falling edge
+    Write Register                ${SYNCHWEN_REG}  0x00080008
+    Write Register                ${SYNCHWSEL_REG}  0x00080000
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 true
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x8
+    #a repeated level is not an edge
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 true
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x8
+    #a channel that is not enabled is ignored
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 4 true
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x8
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 false
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x0
+    #with the edges swapped the falling edge sets and the rising edge clears
+    Write Register                ${SYNCHWSEL_REG}  0x00000008
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 true
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x0
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 false
+    Register Should Be Equal      ${SYNCSTATUS_REG}  0x8
+
+PRS Edge Releases A Waiting Channel
+    [Arguments]                 ${ldma_version}
+    Create Machine              ${ldma_version}
+    Write Register                ${SYNCHWEN_REG}  0x00000008
+    Write Register                ${SYNCHWSEL_REG}  0x0
+    #a synchronization structure waiting on SYNCTRIG[3], linked to a write immediate structure
+    Write Descriptor              ${CH0_DESCRIPTOR_0}  ${SYNC_CTRL}  ${NO_MATCH}  ${MATCH_TRIG_3_SET}  ${LINK_TO_DESCRIPTOR_1}
+    Write Descriptor              ${CH0_DESCRIPTOR_1}  ${WRITE_CTRL_DONEIEN}  ${IMMEDIATE_VALUE}  ${WRITE_TARGET}  ${NO_LINK}
+    Link Load Channel             ${CHANNEL0}  ${CH0_DESCRIPTOR_0}
+    Memory Should Be Equal        ${WRITE_TARGET}  0x0
+    Register Should Be Equal      ${CHBUSY_REG}  0x1
+    Execute Command               sysbus.ldma OnPrsAsyncSignal 3 true
+    Memory Should Be Equal        ${WRITE_TARGET}  ${IMMEDIATE_VALUE}
+    Register Should Be Equal      ${CHBUSY_REG}  0x0
+    Register Should Be Equal      ${CHDONE_REG}  0x1
+
 
 *** Test Cases ***
 Should Report Enabled Channel In CHSTATUS
     [Template]                  LDMA Initialization
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Complete Single Transfer On SW Request
     [Template]                  Single Transfer SW Request
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Complete Transfers On Both Channels In REQMODE ALL
     [Template]                  Burst SW ALL Transfer Request
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Complete Block Transfers On Both Channels
     [Template]                  Burst Block SW Transfer Request
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Run Linked Transfer Structure
     [Template]                  Link Transfer Absolute Request
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Follow Relative Link With Negative Displacement
     [Template]                  Relative Link With Negative Displacement
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Move Every Unit Of A Transfer
     [Template]                  Transfer Moves Every Unit
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Keep Last Unit With Fixed Destination
     [Template]                  Transfer With Fixed Destination Keeps Last Unit
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Complete Block Transfer Over Multiple Requests
     [Template]                  Block Transfer Completes Over Multiple Requests
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Rearm Channel When CHDONE Is Cleared
     [Template]                  Clearing CHDONE Rearms The Channel
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Hold Off Link Load Request While REQDIS Is Set
     [Template]                  Request Disable Blocks A Link Load
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Gate Interrupt Line With IEN
     [Template]                  Interrupt Flag Is Gated By IEN
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Execute Write Immediate Structure
     [Template]                  Write Immediate Structure
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Set And Clear Sync Trigger With Synchronize Structure
     [Template]                  Synchronize Structure Sets And Clears Sync Trigger
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Wait For Cleared Sync Trigger
     [Template]                  Synchronize Structure Waits For Cleared Sync Trigger
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Wait For Software Sync Trigger
     [Template]                  Synchronize Structure Waits For Software Trigger
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
 
 Should Hand Off Between Channels With Sync Trigger
     [Template]                  Synchronize Structure Handshake Between Channels
-    0_1
-    0_3
-    3_3
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Treat Software Link Writes As Absolute
+    [Template]                  Software Link Is Always Absolute
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Take Else Structure When Loop Counter Runs Out
+    [Template]                  Loop Counter Takes The Else Structure
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Leave Loop Counter Alone Without DECLOOPCNT
+    [Template]                  Loop Counter Does Not Affect Structures Without DECLOOPCNT
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Stop When Loop Counter Runs Out Without A Memory Descriptor
+    [Template]                  Register Loop Counter Stops Without A Memory Descriptor
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Set And Clear Sync Trigger On PRS Edges
+    [Template]                  PRS Edge Sets And Clears Sync Trigger
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
+
+Should Release Waiting Channel On PRS Edge
+    [Template]                  PRS Edge Releases A Waiting Channel
+    FOR  ${ldma_version}  IN  @{SELECTED_LDMA_VERSIONS}
+        ${ldma_version}
+    END
